@@ -1,14 +1,28 @@
-# Byte-compiled / optimized / DLL files
-__pycache__/
-*.py[cod]
-*$py.class
-
-# OS generated files
+# OS
 .DS_Store
 Thumbs.db
 desktop.ini
 
-# Environment / local configs
+# Node / build
+node_modules/
+dist/
+coverage/
+*.log
+.vite/
+
+# Playwright
+test-results/
+playwright-report/
+
+# Vendored runtime assets copied from node_modules at build time
+public/vendor/
+
+# Env
 .env
-.venv/
-env/
+.env.*
+
+# ---- NEVER COMMIT CLIENT DATA (repo is public) ----
+examples/
+fixtures/external/
+fixtures/private/
+*.letaxvault
