@@ -1,0 +1,46 @@
+{
+  "name": "letax",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Local-only, browser-based tax document anonymizer for LLM workflows",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node scripts/check-no-external-urls.mjs dist",
+    "preview": "vite preview",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "check:urls": "node scripts/check-no-external-urls.mjs dist"
+  },
+  "dependencies": {
+    "comlink": "^4.4.1",
+    "dexie": "^4.0.8",
+    "exceljs": "^4.4.0",
+    "hash-wasm": "^4.11.0",
+    "jszip": "^3.10.1",
+    "libphonenumber-js": "^1.11.12",
+    "papaparse": "^5.4.1",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.7.76",
+    "tesseract.js": "^5.1.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.48.0",
+    "@sveltejs/vite-plugin-svelte": "^4.0.0",
+    "@tsconfig/svelte": "^5.0.4",
+    "@types/node": "^18.19.0",
+    "@types/papaparse": "^5.3.15",
+    "fake-indexeddb": "^6.0.0",
+    "svelte": "^5.1.0",
+    "svelte-check": "^4.0.5",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.10",
+    "vitest": "^2.1.4"
+  }
+}
