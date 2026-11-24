@@ -159,7 +159,7 @@ export const frAddressPostalDetector: Detector = {
     while ((m = frStreetRe.exec(text)) !== null) {
       let end = m.index + m[0].length;
       // Optionally consume trailing ", 75008 PARIS" on the same or next segment
-      const tail = /^[, ]+\s*((?:0[1-9]|[1-8]\d|9[0-5]|97[1-6])\d{3})\s+([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ' -]{1,30})/.exec(
+      const tail = /^[, ]+\s*((?:(?:0[1-9]|[1-8]\d|9[0-5])\d{3}|97[1-6]\d{2}))\s+([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ' -]{1,30})/.exec(
         text.slice(end),
       );
       if (tail) {
@@ -168,9 +168,9 @@ export const frAddressPostalDetector: Detector = {
       out.push({ start: m.index, end, type: 'ADDRESS', score: 0.93, detector: this.name });
     }
 
-    // 2. French code postal + uppercase commune ("75008 PARIS", "69100 VILLEURBANNE", "20000 AJACCIO")
+    // 2. French code postal + uppercase commune ("75008 PARIS", "69100 VILLEURBANNE", "97400 SAINT-DENIS")
     const cpCommuneRe =
-      /\b((?:0[1-9]|[1-8]\d|9[0-5]|97[1-6])\d{3})\s+([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ' -]{2,30})(?:\s+CEDEX(?:\s+\d+)?)?\b/g;
+      /\b((?:(?:0[1-9]|[1-8]\d|9[0-5])\d{3}|97[1-6]\d{2}))\s+([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ' -]{2,30})(?:\s+CEDEX(?:\s+\d+)?)?\b/g;
     while ((m = cpCommuneRe.exec(text)) !== null) {
       const commune = m[2].trim();
       // Reject currency/form abbreviations like EUR, USD, TTC, NET, BRUT

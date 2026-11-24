@@ -4,6 +4,8 @@ import {
   formatDetectionTag,
   type SessionEntity,
 } from '../anonymize/entities';
+import { buildAnonymizedExport, type AnonymizedExportBundle } from '../anonymize/exporter';
+import { verifyAnonymizedText, type TextVerificationReport } from '../verify/text-gate';
 import type { Detection, DetectionStatus, PiiType, Rect, Role, TextUnit } from '../core/types';
 import { runDetectionEnsemble } from '../detect/ensemble';
 import type { SeedPiiEntry } from '../detect/propagate';
@@ -35,6 +37,10 @@ class LetaxSessionState {
   activeTab = $state<ActiveTab>('review');
   preparerName = $state<string>('Preparer 1');
   taxYear = $state<number>(2025);
+  includePreamble = $state<boolean>(true);
+  customPreamble = $state<string>('');
+  generalizeDobs = $state<boolean>(true);
+  generalizeAddresses = $state<boolean>(true);
   roundAmounts = $state<boolean>(false);
 
   docs = $state<LoadedSessionDoc[]>([]);
@@ -57,9 +63,12 @@ class LetaxSessionState {
   // Vault seed hook (populated when a Vault client is active in M5a)
   vaultSeeds = $state<SeedPiiEntry[]>([]);
   vaultTagMap = $state<Map<string, { role: Role; tag: string; displayName: string }>>(new Map());
+  vaultReverseLookup = $state<Map<string, string>>(new Map());
   activeClientId = $state<string | null>(null);
   activeClientLabel = $state<string>('Unassigned Session');
   crossClientAlerts = $state<string[]>([]);
+  onExportAuditHook: ((files: Array<{ name: string; sha256: string }>, tagsUsed: string[]) => Promise<void>) | null = null;
+  onReidentAuditHook: ((inputSha256: string, outputSha256: string, unknownTags: string[]) => Promise<void>) | null = null;
 
   allUnits = $derived<TextUnit[]>(this.docs.flatMap((d) => d.ingested.units));
 
@@ -68,6 +77,38 @@ class LetaxSessionState {
   );
 
   detToEntity = $derived<Map<string, SessionEntity>>(buildDetectionToEntityMap(this.entities));
+
+  exportBundle = $derived<AnonymizedExportBundle>(
+    buildAnonymizedExport(
+      this.docs.map((d) => d.ingested),
+      this.detections,
+      this.entities,
+      {
+        taxYear: this.taxYear,
+        includePreamble: this.includePreamble,
+        customPreamble: this.customPreamble || undefined,
+        generalizeDobs: this.generalizeDobs,
+        generalizeAddresses: this.generalizeAddresses,
+        roundAmounts: this.roundAmounts,
+      },
+    ),
+  );
+
+  verificationReport = $derived<TextVerificationReport>(
+    verifyAnonymizedText(
+      this.exportBundle.markdown,
+      this.detections,
+      this.vaultSeeds.map((s) => s.value),
+    ),
+  );
+
+  combinedTagMap = $derived.by<Map<string, string>>(() => {
+    const merged = new Map<string, string>(this.vaultReverseLookup);
+    for (const [k, v] of this.exportBundle.tagMap.entries()) {
+      merged.set(k, v);
+    }
+    return merged;
+  });
 
   tagForDetection(det: Detection): string {
     return formatDetectionTag(det, this.detToEntity.get(det.id));

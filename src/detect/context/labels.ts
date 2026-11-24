@@ -95,6 +95,7 @@ export const labelContextDetector: Detector = {
       while ((m = rule.re.exec(text)) !== null) {
         const cleaned = cleanCapturedValue(m[1]);
         if (cleaned.length < 2 || NON_NAME_STOPWORDS.test(cleaned)) continue;
+        if (cleaned.includes('[[') || cleaned.includes('«REDACTED»')) continue;
         if (/^[$€]?\s*-?\d[\d,.\s]*[$€]?$/.test(cleaned)) continue;
         const relIdx = m[0].indexOf(cleaned);
         if (relIdx < 0) continue;

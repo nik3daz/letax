@@ -44,17 +44,8 @@ export class TesseractOcrEngine implements OcrEngine {
   }
 
   private async probeLocalTrainedData(lang: OcrLang): Promise<boolean> {
-    // In Node/Vitest without browser window, check public/vendor/tessdata directly.
     if (typeof window === 'undefined') {
-      try {
-        const fs = await import('node:fs');
-        const path = await import('node:path');
-        const gzPath = path.resolve(process.cwd(), 'public', 'vendor', 'tessdata', `${lang}.traineddata.gz`);
-        const rawPath = path.resolve(process.cwd(), 'public', 'vendor', 'tessdata', `${lang}.traineddata`);
-        return fs.existsSync(gzPath) || fs.existsSync(rawPath);
-      } catch {
-        return false;
-      }
+      return false;
     }
 
     try {
