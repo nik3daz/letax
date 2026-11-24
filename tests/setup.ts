@@ -1,3 +1,4 @@
+import '../src/ingest/pdf-polyfill';
 import 'fake-indexeddb/auto';
 import { webcrypto } from 'node:crypto';
 
