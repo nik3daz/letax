@@ -12,7 +12,7 @@ const INLINE_LABEL_RULES: LabelRule[] = [
     type: 'ORG',
   },
   {
-    re: /(?:employee'?s?\s+name|taxpayer'?s?\s+name|your\s+first\s+name(?:\s+and\s+middle\s+initial)?|last\s+name|spouse'?s?\s+name|dependent'?s?\s+name|recipient'?s?\s+name|preparer'?s?\s+name|nom\s+de\s+naissance|nom\s+d['’]usage|nom\s+et\s+pr[eé]nom(?:s)?|pr[eé]nom(?:s)?|nom\s+du\s+salari[eé]|d[eé]clarant\s*[12]|contribuable|titulaire(?:\s+du\s+compte)?|(?<!(?:employer'?s?|payer'?s?|lender'?s?|company|bank|form)\s+)(?:\bnom|\bname))\s*[:]\s*([^\n;|]{2,60})/gi,
+    re: /(?:employee(?:'?s?\s+name)?|taxpayer(?:'?s?\s+name)?|your\s+first\s+name(?:\s+and\s+middle\s+initial)?|last\s+name|spouse(?:'?s?\s+name)?|dependent(?:'?s?\s+name)?|recipient(?:'?s?\s+name)?|preparer(?:'?s?\s+name)?|nom\s+de\s+naissance|nom\s+d['’]usage|nom\s+et\s+pr[eé]nom(?:s)?|pr[eé]nom(?:s)?|nom\s+du\s+salari[eé]|d[eé]clarant\s*[12]|contribuable|titulaire(?:\s+du\s+compte)?|(?<!(?:employer'?s?|payer'?s?|lender'?s?|company|bank|form)\s+)(?:\bnom|\bname))\s*[:]\s*([^\n;|]{2,60})/gi,
     type: 'PERSON',
   },
   {
