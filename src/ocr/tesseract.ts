@@ -43,6 +43,8 @@ export class TesseractOcrEngine implements OcrEngine {
     return { available: missingLangs.length === 0, missingLangs };
   }
 
+  // TODO(network-skipped): Populate public/vendor/tessdata/{eng,fra}.traineddata.gz from
+  // official Apache-2.0 tessdata_fast on a public connection to enable full scan OCR offline.
   private async probeLocalTrainedData(lang: OcrLang): Promise<boolean> {
     if (typeof window === 'undefined') {
       return false;
