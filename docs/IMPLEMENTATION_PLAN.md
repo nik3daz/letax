@@ -85,7 +85,7 @@ See [DESIGN.md](./DESIGN.md) for the reasoning behind each choice and [PROGRESS.
   - Taxpayer vs. Spouse (`Declarant 1` / `Declarant 2`) column swap check.
   - EUR/USD currency & FX sanity check + `#REF!`/`#VALUE!`/`#NAME?` scan.
   - Generalized-value (`age`/`state` vs. `[[TAG]]`) & template-scope check.
-  - Optional two-model `.xlsx` cell-by-cell diff (ChatGPT vs. Gemini).
+  - Two-model compare & exception review UI (`LeadSheetPanel.svelte`): normalize Model A (ChatGPT) vs. Model B (Gemini) `.xlsx`/`.csv`/Markdown outputs against the original workbook; bucket into **Agreed** / **Conflicts** / **One-Sided** (defaulting to Exceptions First); show row/column labels, formulas + evaluated totals, resolved `[DOC-n]` filenames, and grounding status; support **Use A** / **Use B** / inline **Edit** + `Notes` drawer before exporting one merged `leadsheet_final.xlsx`.
 
 ## M6 — OCR
 - [x] Tesseract.js local integration (`src/ocr/tesseract.ts`) with CDN URLs stripped at build time and graceful fallback when local `.traineddata.gz` files are absent.

@@ -395,7 +395,16 @@ Before a preparer signs off on `leadsheet_final.xlsx`, `letax` runs automated lo
 3. **Currency & FX sanity:** flag raw `€` values placed in `USD` cells without FX conversion (or vice versa), sign-convention anomalies, and newly introduced Excel errors (`#REF!`, `#VALUE!`, `#NAME?`).
 4. **Generalized-value & type check:** flag if a generalized age (`41`) or state (`MA`) was written into a `DOB` / full-address cell instead of `[[DOB_TAXPAYER]]` / `[[ADDRESS_TAXPAYER]]`, or if edits occurred outside `input` tabs/cells.
 5. **Coverage & `Notes` audit:** report `"X / Y expected input cells filled"` and surface items from the LLM's `Notes` sheet.
-6. **Two-model cross-check (optional):** drop both a ChatGPT-filled and a Gemini-filled `.xlsx` to diff them cell-by-cell and focus review on disagreements.
+6. **Two-model cross-check & exception review UI (§6B.7):** drop both a ChatGPT-filled and a Gemini-filled output (`.xlsx`, `.csv`, or Markdown table) to normalize, compare, and resolve disagreements in one queue.
+
+### 6B.7 Two-model compare & exception review UI
+- **Normalized comparison:** Both outputs are normalized against the original workbook (re-identifying `[[TAGS]]` and ignoring unchanged template labels/formulas). Numbers (`128400` vs `$128,400.00`) and formulas with identical evaluated totals (`=85000+43400` vs `=43400+85000`) are reconciled cleanly.
+- **Three-bucket queue (defaults to Exceptions First):**
+  - **Agreed (green):** Identical values/evaluated totals → auto-selected, quick sign-off.
+  - **Conflicts (red):** Differing numbers, differing formula totals, or `Declarant 1`/`2` mismatches.
+  - **One-sided (amber):** Filled by one model, left blank by the other (catches silent omissions).
+- **Per-row context & resolution:** Each row displays `Sheet!Cell`, row/column label context, both models' formulas + evaluated totals, resolved `[DOC-n]` real filenames, and number-grounding status, with **Use A**, **Use B**, or inline **Edit** controls plus a side-by-side `Notes` drawer.
+- **Export gate:** Download of the single merged `leadsheet_final.xlsx` enables once all red conflicts are resolved (or explicitly overridden) and locked-formula overwrites remain blocked.
 
 ---
 
