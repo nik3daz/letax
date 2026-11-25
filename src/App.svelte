@@ -3,6 +3,7 @@
   import DetectionPanel from './app/components/DetectionPanel.svelte';
   import EntityPanel from './app/components/EntityPanel.svelte';
   import ExportPanel from './app/components/ExportPanel.svelte';
+  import LeadSheetPanel from './app/components/LeadSheetPanel.svelte';
   import PageViewer from './app/components/PageViewer.svelte';
   import ReidentifyPanel from './app/components/ReidentifyPanel.svelte';
   import VaultPanel from './app/components/VaultPanel.svelte';
@@ -180,12 +181,10 @@
       <ExportPanel />
     {:else if session.activeTab === 'reidentify'}
       <ReidentifyPanel />
+    {:else if session.activeTab === 'leadsheet'}
+      <LeadSheetPanel />
     {:else if session.activeTab === 'vault'}
       <VaultPanel />
-    {:else}
-      <div style="padding: 1.5rem; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px;">
-        <p style="margin: 0; color: var(--text-muted);">Panel initializing ({session.activeTab})…</p>
-      </div>
     {/if}
   </main>
 

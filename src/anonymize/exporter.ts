@@ -59,7 +59,9 @@ export function anonymizeUnitText(
   unit: TextUnit,
   unitDetections: Detection[],
   detToEntity: Map<string, SessionEntity>,
-  opts: Required<Pick<ExportOptions, 'taxYear' | 'generalizeDobs' | 'generalizeAddresses' | 'roundAmounts'>>,
+  opts: Required<Pick<ExportOptions, 'taxYear' | 'generalizeDobs' | 'generalizeAddresses' | 'roundAmounts'>> & {
+    preserveZipTag?: boolean;
+  },
   tagMapOut: Map<string, string>,
   countsOut: Partial<Record<PiiType, number>>,
   unlinkedCounters: Map<PiiType, number>,
@@ -83,7 +85,7 @@ export function anonymizeUnitText(
     const tag = formatDetectionTag(det, ent, fallbackIdx);
     const rawVal = det.text.trim();
 
-    if (det.type !== 'ZIP' && rawVal && rawVal !== '[MANUAL_REGION]') {
+    if ((det.type !== 'ZIP' || opts.preserveZipTag) && rawVal && rawVal !== '[MANUAL_REGION]') {
       const canonical =
         (det.type === 'PERSON' || det.type === 'ORG') && ent ? ent.displayName : rawVal;
       if (isBetterCanonicalRealValue(canonical, tagMapOut.get(tag))) {
@@ -96,10 +98,10 @@ export function anonymizeUnitText(
       replacement = generalizeDob(rawVal, opts.taxYear, tag).display;
     } else if (det.type === 'ADDRESS' && opts.generalizeAddresses) {
       replacement = generalizeAddress(rawVal, tag).display;
-    } else if (det.type === 'ZIP') {
+    } else if (det.type === 'ZIP' && !opts.preserveZipTag) {
       replacement = '[[ZIP_REDACTED]]';
     } else if (det.type === 'IBAN') {
-      replacement = generalizeIban(rawVal, tag);
+      replacement = opts.preserveZipTag ? tag : generalizeIban(rawVal, tag);
     }
 
     result = result.slice(0, det.start) + replacement + result.slice(det.end);
