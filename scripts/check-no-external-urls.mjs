@@ -28,6 +28,9 @@ const ALLOWED_URL_PREFIXES = [
   'http://prismstandard.org/',
   // OSS library error/reference message URLs (never fetched)
   'https://svelte.dev/',
+  'https://www.npmjs.com/package/hash-wasm',
+  'https://tinyurl.com/y2uuvskb',
+  'http://bit.ly/2kdckMn',
   'https://github.com/Hopding/pdf-lib',
   'https://mozilla.github.io/pdf.js',
   'https://github.com/mozilla/pdf.js',

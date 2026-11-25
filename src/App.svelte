@@ -5,6 +5,7 @@
   import ExportPanel from './app/components/ExportPanel.svelte';
   import PageViewer from './app/components/PageViewer.svelte';
   import ReidentifyPanel from './app/components/ReidentifyPanel.svelte';
+  import VaultPanel from './app/components/VaultPanel.svelte';
   import { detectLocalOnlyStatus, type LocalOnlyStatus } from './app/offline';
   import { session, type ActiveTab } from './app/state.svelte';
   import { getPipelineWorker } from './workers/client';
@@ -179,6 +180,8 @@
       <ExportPanel />
     {:else if session.activeTab === 'reidentify'}
       <ReidentifyPanel />
+    {:else if session.activeTab === 'vault'}
+      <VaultPanel />
     {:else}
       <div style="padding: 1.5rem; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px;">
         <p style="margin: 0; color: var(--text-muted);">Panel initializing ({session.activeTab})…</p>

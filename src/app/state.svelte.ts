@@ -6,6 +6,7 @@ import {
 } from '../anonymize/entities';
 import { buildAnonymizedExport, type AnonymizedExportBundle } from '../anonymize/exporter';
 import { verifyAnonymizedText, type TextVerificationReport } from '../verify/text-gate';
+import { defaultVault } from '../vault/service';
 import type { Detection, DetectionStatus, PiiType, Rect, Role, TextUnit } from '../core/types';
 import { runDetectionEnsemble } from '../detect/ensemble';
 import type { SeedPiiEntry } from '../detect/propagate';
@@ -176,6 +177,12 @@ class LetaxSessionState {
       }
 
       this.recomputeDetectionsAndEntities();
+      const vStatus = await defaultVault.getStatus().catch(() => ({ unlocked: false }));
+      if (vStatus.unlocked) {
+        this.crossClientAlerts = await defaultVault
+          .checkCrossClientLeaks(this.activeClientId, this.allUnits)
+          .catch(() => []);
+      }
       this.statusMessage = `Loaded ${this.docs.length} document(s) · ${this.detections.length} PII span(s) detected across ${this.entities.length} entities.`;
     } catch (err) {
       this.statusMessage = `Ingest error: ${err instanceof Error ? err.message : String(err)}`;
