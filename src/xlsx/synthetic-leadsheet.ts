@@ -82,6 +82,8 @@ export async function generateSyntheticLeadSheetXlsx(): Promise<Uint8Array> {
     'US W-2 Box 1 Wages (USD)',
     'US 1040 Line 2b Interest (USD)',
     'Total US Income (Formula)',
+    'Reference',
+    'FR 1AJ Foreign Wages (EUR)',
   ];
 
   zip.file(
@@ -97,13 +99,14 @@ ${shared.map((s) => `  <si><t>${s}</t></si>`).join('\n')}
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetData>
-    <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
+    <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>11</v></c></row>
     <row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2" t="s"><v>3</v></c></row>
     <row r="3"><c r="A3" t="s"><v>4</v></c><c r="B3" t="s"><v>5</v></c></row>
     <row r="4"><c r="A4" t="s"><v>6</v></c><c r="B4" t="s"><v>7</v></c></row>
     <row r="6"><c r="A6" t="s"><v>8</v></c></row>
     <row r="7"><c r="A7" t="s"><v>9</v></c></row>
     <row r="8"><c r="A8" t="s"><v>10</v></c><c r="B8"><f>SUM(B6:B7)</f><v>0</v></c></row>
+    <row r="9"><c r="A9" t="s"><v>12</v></c></row>
   </sheetData>
 </worksheet>`,
   );

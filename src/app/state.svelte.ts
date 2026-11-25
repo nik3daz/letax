@@ -5,15 +5,25 @@ import {
   type SessionEntity,
 } from '../anonymize/entities';
 import { buildAnonymizedExport, type AnonymizedExportBundle } from '../anonymize/exporter';
-import { verifyAnonymizedText, type TextVerificationReport } from '../verify/text-gate';
-import { defaultVault } from '../vault/service';
 import type { Detection, DetectionStatus, PiiType, Rect, Role, TextUnit } from '../core/types';
 import { runDetectionEnsemble } from '../detect/ensemble';
 import type { SeedPiiEntry } from '../detect/propagate';
 import { ingestImageBytes } from '../ingest/image';
 import { ingestPdfBytes } from '../ingest/pdf';
 import { generateSyntheticDemoPacket } from '../ingest/synthetic-demo';
+import { generateSyntheticFrenchPacket } from '../ingest/synthetic-fr';
 import { PdfPasswordRequiredError, type IngestedDocument } from '../ingest/types';
+import { barcodeRegionsToDetections } from '../ocr/barcode';
+import { defaultVault, type DecryptedVaultEntity } from '../vault/service';
+import { verifyAnonymizedText, type TextVerificationReport } from '../verify/text-gate';
+import {
+  anonymizeLeadSheetXlsx,
+  ingestLeadSheetXlsx,
+  type AnonymizedLeadSheetResult,
+} from '../xlsx/leadsheet';
+import { analyzeSalyRollover, type SalyComparisonReport } from '../xlsx/saly';
+import { checkPacketTaxYears, type PacketYearWarning } from '../xlsx/step4-verify';
+import { generateSyntheticLeadSheetXlsx } from '../xlsx/synthetic-leadsheet';
 import {
   addSearchRedactions,
   assignEntityRole,
@@ -32,17 +42,21 @@ export interface LoadedSessionDoc {
   password?: string;
 }
 
-export type ActiveTab = 'review' | 'entities' | 'export' | 'reidentify' | 'leadsheet' | 'vault';
+export type ActiveTab = 'intake' | 'review' | 'export' | 'restore' | 'reidentify' | 'vault';
 
 class LetaxSessionState {
-  activeTab = $state<ActiveTab>('review');
+  activeTab = $state<ActiveTab>('intake');
+  reviewSubView = $state<'viewer' | 'entities'>('viewer');
   preparerName = $state<string>('Preparer 1');
   taxYear = $state<number>(2025);
   includePreamble = $state<boolean>(true);
+  includeSalyInPrompt = $state<boolean>(true);
   customPreamble = $state<string>('');
   generalizeDobs = $state<boolean>(true);
   generalizeAddresses = $state<boolean>(true);
   roundAmounts = $state<boolean>(false);
+  paranoidMode = $state<boolean>(false);
+  allowStripMacros = $state<boolean>(false);
 
   docs = $state<LoadedSessionDoc[]>([]);
   selectedDocId = $state<string | null>(null);
@@ -54,15 +68,21 @@ class LetaxSessionState {
   entities = $state<SessionEntity[]>([]);
   selectedDetectionId = $state<string | null>(null);
 
+  // Lead Sheet & Prior-Year SALY state integrated into the unified session
+  leadSheetAnon = $state<AnonymizedLeadSheetResult | null>(null);
+  priorYearFileName = $state<string>('');
+  priorYearXlsxBytes = $state<Uint8Array | null>(null);
+  salyReport = $state<SalyComparisonReport | null>(null);
+
   busy = $state<boolean>(false);
-  statusMessage = $state<string>('Drop US or French tax PDFs / images, or click Load Synthetic Demo.');
+  statusMessage = $state<string>('Select a client or drop PDFs, scans, and your .xlsx lead sheet to begin.');
   warnings = $state<string[]>([]);
 
-  // Password prompt state when a PDF requires decryption
   pendingPasswordFile = $state<{ fileName: string; bytes: Uint8Array; reason: 'required' | 'incorrect' } | null>(null);
 
   // Vault seed hook (populated when a Vault client is active in M5a)
   vaultSeeds = $state<SeedPiiEntry[]>([]);
+  vaultEntitiesList = $state<DecryptedVaultEntity[]>([]);
   vaultTagMap = $state<Map<string, { role: Role; tag: string; displayName: string }>>(new Map());
   vaultReverseLookup = $state<Map<string, string>>(new Map());
   activeClientId = $state<string | null>(null);
@@ -70,6 +90,16 @@ class LetaxSessionState {
   crossClientAlerts = $state<string[]>([]);
   onExportAuditHook: ((files: Array<{ name: string; sha256: string }>, tagsUsed: string[]) => Promise<void>) | null = null;
   onReidentAuditHook: ((inputSha256: string, outputSha256: string, unknownTags: string[]) => Promise<void>) | null = null;
+
+  /** Source tax documents (PDFs & scanned images), excluding the `.xlsx` lead sheet. */
+  sourceDocs = $derived<LoadedSessionDoc[]>(
+    this.docs.filter((d) => d.ingested.meta.kind !== 'xlsx'),
+  );
+
+  /** Active `.xlsx` lead sheet loaded into the session (if any). */
+  leadSheetDoc = $derived<LoadedSessionDoc | undefined>(
+    this.docs.find((d) => d.ingested.meta.kind === 'xlsx'),
+  );
 
   allUnits = $derived<TextUnit[]>(this.docs.flatMap((d) => d.ingested.units));
 
@@ -81,7 +111,7 @@ class LetaxSessionState {
 
   exportBundle = $derived<AnonymizedExportBundle>(
     buildAnonymizedExport(
-      this.docs.map((d) => d.ingested),
+      this.sourceDocs.map((d) => d.ingested),
       this.detections,
       this.entities,
       {
@@ -91,14 +121,26 @@ class LetaxSessionState {
         generalizeDobs: this.generalizeDobs,
         generalizeAddresses: this.generalizeAddresses,
         roundAmounts: this.roundAmounts,
+        hasLeadSheet: Boolean(this.leadSheetDoc),
+        salyCarryoverMarkdown:
+          this.includeSalyInPrompt && this.salyReport?.promptCarryoverMarkdown
+            ? this.salyReport.promptCarryoverMarkdown
+            : undefined,
       },
     ),
+  );
+
+  packetYearWarnings = $derived<PacketYearWarning[]>(
+    checkPacketTaxYears(this.exportBundle.sections, this.taxYear),
   );
 
   verificationReport = $derived<TextVerificationReport>(
     verifyAnonymizedText(
       this.exportBundle.markdown,
-      this.detections,
+      this.detections.filter((d) => {
+        const doc = this.docs.find((x) => x.ingested.meta.id === d.docId);
+        return doc?.ingested.meta.kind !== 'xlsx';
+      }),
       this.vaultSeeds.map((s) => s.value),
     ),
   );
@@ -107,6 +149,11 @@ class LetaxSessionState {
     const merged = new Map<string, string>(this.vaultReverseLookup);
     for (const [k, v] of this.exportBundle.tagMap.entries()) {
       merged.set(k, v);
+    }
+    if (this.leadSheetAnon) {
+      for (const [k, v] of this.leadSheetAnon.tagMap.entries()) {
+        merged.set(k, v);
+      }
     }
     return merged;
   });
@@ -119,37 +166,106 @@ class LetaxSessionState {
     const units = this.docs.flatMap((d) => d.ingested.units);
     const autoDets = runDetectionEnsemble(units, {
       enablePropagation: true,
+      paranoidMode: this.paranoidMode,
       seeds: this.vaultSeeds,
     });
-    // Preserve any user manual detections across re-runs
-    const manualDets = this.detections.filter((d) => d.detector.startsWith('manual:'));
-    this.detections = [...autoDets, ...manualDets];
+    // Preserve manual boxes AND barcode detections across re-runs
+    const preservedDets = this.detections.filter(
+      (d) =>
+        (d.detector.startsWith('manual:') || d.detector.startsWith('barcode:')) &&
+        this.docs.some((doc) => doc.ingested.meta.id === d.docId),
+    );
+    this.detections = [...autoDets, ...preservedDets];
     this.entities = buildEntitiesFromDetections(this.detections, units, this.vaultTagMap);
     if (!this.selectedDetectionId && this.detections.length > 0) {
       this.selectedDetectionId = this.detections[0].id;
     }
+    void this.syncLeadSheetAndSaly();
   }
 
   refreshEntitiesOnly(): void {
     this.entities = buildEntitiesFromDetections(this.detections, this.allUnits, this.vaultTagMap);
+    void this.syncLeadSheetAndSaly();
+  }
+
+  setParanoidMode(enabled: boolean): void {
+    this.paranoidMode = enabled;
+    this.recomputeDetectionsAndEntities();
+  }
+
+  async syncLeadSheetAndSaly(): Promise<void> {
+    const lsDoc = this.leadSheetDoc;
+    if (lsDoc) {
+      try {
+        const lsDets = this.detections.filter((d) => d.docId === lsDoc.ingested.meta.id);
+        this.leadSheetAnon = await anonymizeLeadSheetXlsx(lsDoc.rawBytes, {
+          taxYear: this.taxYear,
+          allowStripMacros: this.allowStripMacros,
+          seeds: this.vaultSeeds,
+          vaultTagMap: this.vaultTagMap,
+          existingEntities: this.entities,
+          existingTagMap: this.exportBundle.tagMap,
+          preIngested: lsDoc.ingested,
+          overrideDetections: lsDets,
+        });
+      } catch (err) {
+        this.leadSheetAnon = null;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!this.warnings.includes(msg)) this.warnings = [...this.warnings, msg];
+      }
+    } else {
+      this.leadSheetAnon = null;
+    }
+
+    if (this.priorYearXlsxBytes || this.vaultEntitiesList.length > 0 || lsDoc) {
+      try {
+        this.salyReport = await analyzeSalyRollover({
+          priorYearXlsxBytes: this.priorYearXlsxBytes ?? undefined,
+          currentLeadSheetBytes: lsDoc?.rawBytes,
+          vaultEntities: this.vaultEntitiesList.map((ve) => ({
+            tag: ve.tag,
+            role: ve.role,
+            displayName: ve.displayName,
+          })),
+          vaultSeeds: this.vaultSeeds,
+          vaultTagMap: this.vaultTagMap,
+          currentDocs: this.sourceDocs.map((d) => d.ingested),
+          currentEntities: this.entities,
+        });
+      } catch {
+        this.salyReport = null;
+      }
+    } else {
+      this.salyReport = null;
+    }
   }
 
   async ingestFiles(files: Array<{ fileName: string; bytes: Uint8Array; password?: string }>): Promise<void> {
     this.busy = true;
+    const newBarcodeDets: ManualBoxDetection[] = [];
     try {
       for (const f of files) {
         const lower = f.fileName.toLowerCase();
-        const docNumber = this.docs.length + 1;
+        const sourceCount = this.docs.filter((d) => d.ingested.meta.kind !== 'xlsx').length + 1;
+
         if (lower.endsWith('.pdf')) {
           try {
             const ingested = await ingestPdfBytes(f.bytes, {
               fileName: f.fileName,
-              label: `Document ${docNumber}`,
+              label: `Document ${sourceCount}`,
               password: f.password,
             });
             this.docs = [...this.docs, { ingested, rawBytes: f.bytes, password: f.password }];
             for (const w of ingested.ocrWarnings) {
               if (!this.warnings.includes(w)) this.warnings = [...this.warnings, w];
+            }
+            if (ingested.barcodeRegions?.length) {
+              for (const bc of ingested.barcodeRegions) {
+                const pageUnit = ingested.units.find((u) => u.kind === 'page' && u.page === bc.page);
+                if (pageUnit) {
+                  newBarcodeDets.push(...barcodeRegionsToDetections([bc], ingested.meta.id, pageUnit.id));
+                }
+              }
             }
           } catch (err) {
             if (err instanceof PdfPasswordRequiredError) {
@@ -162,13 +278,25 @@ class LetaxSessionState {
         } else if (/\.(?:png|jpe?g|webp)$/i.test(lower)) {
           const ingested = await ingestImageBytes(f.bytes, {
             fileName: f.fileName,
-            label: `Scan ${docNumber}`,
+            label: `Scan ${sourceCount}`,
           });
           this.docs = [...this.docs, { ingested, rawBytes: f.bytes }];
           for (const w of ingested.ocrWarnings) {
             if (!this.warnings.includes(w)) this.warnings = [...this.warnings, w];
           }
+        } else if (/\.(?:xlsx|xlsm)$/i.test(lower)) {
+          const ingested = await ingestLeadSheetXlsx(f.bytes, {
+            fileName: f.fileName,
+            allowStripMacros: this.allowStripMacros,
+          });
+          // Replace any previously loaded current-year lead sheet cleanly
+          const withoutPrevXlsx = this.docs.filter((d) => d.ingested.meta.kind !== 'xlsx');
+          this.docs = [...withoutPrevXlsx, { ingested, rawBytes: f.bytes }];
         }
+      }
+
+      if (newBarcodeDets.length > 0) {
+        this.detections = [...this.detections, ...newBarcodeDets];
       }
 
       if (!this.selectedDocId && this.docs.length > 0) {
@@ -191,6 +319,23 @@ class LetaxSessionState {
     }
   }
 
+  async loadPriorYearLeadSheet(bytes: Uint8Array, fileName: string): Promise<void> {
+    this.priorYearXlsxBytes = bytes;
+    this.priorYearFileName = fileName;
+    await this.syncLeadSheetAndSaly();
+    this.statusMessage = `Loaded prior-year SALY workbook "${fileName}" for missing-document comparison.`;
+  }
+
+  removeDocument(docId: string): void {
+    this.docs = this.docs.filter((d) => d.ingested.meta.id !== docId);
+    this.detections = this.detections.filter((d) => d.docId !== docId);
+    if (this.selectedDocId === docId) {
+      this.selectedDocId = this.docs[0]?.ingested.meta.id ?? null;
+      this.selectedPage = 0;
+    }
+    this.recomputeDetectionsAndEntities();
+  }
+
   async submitPendingPassword(password: string): Promise<void> {
     const pending = this.pendingPasswordFile;
     if (!pending) return;
@@ -198,13 +343,32 @@ class LetaxSessionState {
     await this.ingestFiles([{ fileName: pending.fileName, bytes: pending.bytes, password }]);
   }
 
-  async loadSyntheticDemo(): Promise<void> {
+  async loadSyntheticDemo(includeLeadSheet = true): Promise<void> {
     this.clearSession();
     this.busy = true;
-    this.statusMessage = 'Generating synthetic US W-2, Form 1040, and French Avis PDFs locally...';
+    this.statusMessage = 'Generating synthetic US W-2, Form 1040, French Avis, and XLSX Lead Sheet locally...';
     try {
       const packet = await generateSyntheticDemoPacket();
-      await this.ingestFiles(packet);
+      const files = [...packet];
+      if (includeLeadSheet) {
+        const xlsxBytes = await generateSyntheticLeadSheetXlsx();
+        files.push({ fileName: 'sample_leadsheet_2025.xlsx', bytes: xlsxBytes });
+      }
+      await this.ingestFiles(files);
+      this.activeTab = 'review';
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async loadFrenchSyntheticDemo(): Promise<void> {
+    this.clearSession();
+    this.busy = true;
+    this.statusMessage = 'Generating 4-document French synthetic corpus (Avis, 2042, Bulletin de paie, RIB)...';
+    try {
+      const fr = await generateSyntheticFrenchPacket(this.taxYear);
+      await this.ingestFiles(fr.files);
+      this.activeTab = 'review';
     } finally {
       this.busy = false;
     }
@@ -237,14 +401,17 @@ class LetaxSessionState {
 
   setEntityRole(entityId: string, role: Role): void {
     this.entities = assignEntityRole(this.entities, entityId, role);
+    void this.syncLeadSheetAndSaly();
   }
 
   mergeTwoEntities(targetId: string, sourceId: string): void {
     this.entities = mergeEntities(this.entities, targetId, sourceId);
+    void this.syncLeadSheetAndSaly();
   }
 
   splitFromEntity(entityId: string, detectionId: string): void {
     this.entities = splitDetectionOutOfEntity(this.entities, entityId, detectionId, this.detections);
+    void this.syncLeadSheetAndSaly();
   }
 
   selectNextDetection(delta: 1 | -1): void {
@@ -267,6 +434,10 @@ class LetaxSessionState {
     this.detections = [];
     this.entities = [];
     this.selectedDetectionId = null;
+    this.leadSheetAnon = null;
+    this.priorYearXlsxBytes = null;
+    this.priorYearFileName = '';
+    this.salyReport = null;
     this.pendingPasswordFile = null;
     this.warnings = [];
     this.crossClientAlerts = [];

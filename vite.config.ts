@@ -39,7 +39,12 @@ export default defineConfig({
     {
       name: 'letax-strip-cdn-fallbacks',
       transform(code: string, id: string) {
-        if (id.includes('tesseract.js')) {
+        if (
+          id.includes('tesseract.js') ||
+          id.includes('zxing-wasm') ||
+          id.includes('@huggingface/transformers') ||
+          id.includes('onnxruntime-web')
+        ) {
           return { code: stripCdnUrls(code), map: null };
         }
         return null;

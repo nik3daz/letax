@@ -105,8 +105,10 @@
     session.activeClientId = ctx.client.id;
     session.activeClientLabel = ctx.client.label;
     session.vaultSeeds = ctx.seeds;
+    session.vaultEntitiesList = ctx.entities;
     session.vaultTagMap = ctx.tagMap;
     session.vaultReverseLookup = ctx.reverseLookup;
+    void session.syncLeadSheetAndSaly();
 
     session.onExportAuditHook = async (files, tagsUsed) => {
       await defaultVault.recordExportAudit({

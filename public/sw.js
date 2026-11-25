@@ -7,6 +7,7 @@ const PRECACHE_URLS = [
   './vendor/tesseract/worker.min.js',
   './vendor/tesseract-core/tesseract-core-simd-lstm.wasm.js',
   './vendor/tesseract-core/tesseract-core-simd-lstm.wasm',
+  './vendor/zxing/zxing_reader.wasm',
   './vendor/tessdata/eng.traineddata.gz',
   './vendor/tessdata/fra.traineddata.gz',
 ];

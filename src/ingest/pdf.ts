@@ -4,6 +4,7 @@ import type { DocumentInitParameters, TextItem } from 'pdfjs-dist/types/src/disp
 import type { Rect, TextUnit } from '../core/types';
 import { buildUnitFromString, buildUnitFromWords, type RawWord } from '../core/units';
 import { sha256Hex, uid } from '../core/util';
+import { detectBarcodesInRgba, type DetectedBarcodeRegion } from '../ocr/barcode';
 import { reconcileNativeAndOcr } from '../ocr/reconcile';
 import { defaultOcrEngine, type OcrEngine, type OcrLang } from '../ocr/tesseract';
 import {
@@ -128,6 +129,7 @@ export async function ingestPdfBytes(
   const pageSizes: PageSize[] = [];
   const units: TextUnit[] = [];
   const formFields: ExtractedFormField[] = [];
+  const barcodeRegions: Array<DetectedBarcodeRegion & { page: number }> = [];
   const ocrWarnings: string[] = [];
   let droppedHiddenCount = 0;
 
@@ -249,7 +251,7 @@ export async function ingestPdfBytes(
         );
       }
 
-      // Optional OCR reconciliation pass
+      // Optional OCR & 2D-Doc/QR barcode pass
       let finalWords = nativeWords;
       const shouldTryOcr = options.runOcr ?? true;
       if (shouldTryOcr) {
@@ -257,13 +259,12 @@ export async function ingestPdfBytes(
         const langs = options.ocrLangs ?? ['eng', 'fra'];
         const dpi = options.ocrDpi ?? 150;
         const avail = await engine.checkAvailable(langs);
-        if (!avail.available) {
-          if (p === 1) {
-            ocrWarnings.push(
-              `Local OCR language data (${avail.missingLangs.join(', ')}) not installed; extracted native PDF + AcroForm text.`,
-            );
-          }
-        } else if (typeof OffscreenCanvas !== 'undefined' || typeof document !== 'undefined') {
+        if (!avail.available && p === 1) {
+          ocrWarnings.push(
+            `Local OCR language data (${avail.missingLangs.join(', ')}) not installed; extracted native PDF + AcroForm text.`,
+          );
+        }
+        if (typeof OffscreenCanvas !== 'undefined' || typeof document !== 'undefined') {
           const scale = dpi / 72;
           const ocrVp = page.getViewport({ scale });
           const canvas =
@@ -276,10 +277,31 @@ export async function ingestPdfBytes(
           const ctx = canvas.getContext('2d');
           if (ctx) {
             await page.render({ canvasContext: ctx as unknown as CanvasRenderingContext2D, viewport: ocrVp }).promise;
-            const ocrRes = await engine.recognize(canvas, langs, dpi);
-            if (ocrRes.warning && p === 1) ocrWarnings.push(ocrRes.warning);
-            if (ocrRes.words.length > 0) {
-              finalWords = reconcileNativeAndOcr(nativeWords, ocrRes.words).words;
+            // Scan page bitmap for QR / French 2D-Doc barcodes locally via zxing-wasm
+            try {
+              const imgData = (ctx as CanvasRenderingContext2D).getImageData(
+                0,
+                0,
+                canvas.width,
+                canvas.height,
+              );
+              const bcs = await detectBarcodesInRgba(
+                { data: imgData.data, width: canvas.width, height: canvas.height },
+                dpi,
+              );
+              for (const bc of bcs) {
+                barcodeRegions.push({ ...bc, page: pageIndex });
+              }
+            } catch {
+              // Ignore canvas readback failure in restricted environments
+            }
+
+            if (avail.available) {
+              const ocrRes = await engine.recognize(canvas, langs, dpi);
+              if (ocrRes.warning && p === 1) ocrWarnings.push(ocrRes.warning);
+              if (ocrRes.words.length > 0) {
+                finalWords = reconcileNativeAndOcr(nativeWords, ocrRes.words).words;
+              }
             }
           }
         }
@@ -302,6 +324,7 @@ export async function ingestPdfBytes(
       pageSizes,
       units,
       formFields,
+      barcodeRegions,
       droppedHiddenCount,
       ocrWarnings,
     };

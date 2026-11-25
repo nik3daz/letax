@@ -2,6 +2,9 @@ import type { Detection, Match, TextUnit } from '../core/types';
 import { filterAmountConflicts } from './amounts';
 import { labelContextDetector } from './context/labels';
 import type { Detector } from './detector';
+import { gazetteerNameDetector } from './gazetteer';
+import { contextualNerDetector } from './ner';
+import { paranoidModeDetector } from './paranoid';
 import { buildPropagationMatches, mergeUnitMatches, type SeedPiiEntry } from './propagate';
 import { CORE_DETECTORS } from './rules/core';
 import { FR_DETECTORS } from './rules/fr';
@@ -10,7 +13,10 @@ import { US_DETECTORS } from './rules/us';
 export interface RunDetectionOptions {
   detectors?: Detector[];
   enablePropagation?: boolean;
+  paranoidMode?: boolean;
   seeds?: SeedPiiEntry[];
+  /** Optional extra matches produced asynchronously (e.g. local ONNX NER worker in M7). */
+  extraMatchesByUnit?: ReadonlyMap<string, Match[]>;
 }
 
 export const DEFAULT_DETECTORS: Detector[] = [
@@ -18,13 +24,16 @@ export const DEFAULT_DETECTORS: Detector[] = [
   ...US_DETECTORS,
   ...FR_DETECTORS,
   labelContextDetector,
+  gazetteerNameDetector,
+  contextualNerDetector,
 ];
 
 /**
- * Run the full rule + context + amount-filter + propagation ensemble across a set of TextUnits.
+ * Run the full rule + context + gazetteer + optional NER/paranoid + amount-filter + propagation ensemble.
  */
 export function runDetectionEnsemble(units: TextUnit[], options: RunDetectionOptions = {}): Detection[] {
-  const detectors = options.detectors ?? DEFAULT_DETECTORS;
+  const baseDetectors = options.detectors ?? DEFAULT_DETECTORS;
+  const detectors = options.paranoidMode ? [...baseDetectors, paranoidModeDetector] : baseDetectors;
   const enablePropagation = options.enablePropagation ?? true;
   const rawByUnit = new Map<string, Match[]>();
 
@@ -36,6 +45,10 @@ export function runDetectionEnsemble(units: TextUnit[], options: RunDetectionOpt
     const raw: Match[] = [];
     for (const det of detectors) {
       raw.push(...det.detect(unit));
+    }
+    const extra = options.extraMatchesByUnit?.get(unit.id);
+    if (extra && extra.length > 0) {
+      raw.push(...extra);
     }
     const filtered = filterAmountConflicts(unit, raw);
     rawByUnit.set(unit.id, filtered);

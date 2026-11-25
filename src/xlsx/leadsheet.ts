@@ -180,6 +180,9 @@ export interface AnonymizeLeadSheetOptions {
   vaultTagMap?: Map<string, { role: Role; tag: string; displayName: string }>;
   existingEntities?: SessionEntity[];
   existingTagMap?: Map<string, string>;
+  /** Optional pre-ingested XLSX document & user-reviewed detections from the unified session graph (M5d). */
+  preIngested?: IngestedDocument;
+  overrideDetections?: Detection[];
 }
 
 export async function anonymizeLeadSheetXlsx(
@@ -187,7 +190,9 @@ export async function anonymizeLeadSheetXlsx(
   options: AnonymizeLeadSheetOptions = {},
 ): Promise<AnonymizedLeadSheetResult> {
   const taxYear = options.taxYear ?? 2025;
-  const ingested = await ingestLeadSheetXlsx(xlsxBytes, { allowStripMacros: options.allowStripMacros });
+  const ingested =
+    options.preIngested ??
+    (await ingestLeadSheetXlsx(xlsxBytes, { allowStripMacros: options.allowStripMacros }));
 
   const zip = await JSZip.loadAsync(xlsxBytes);
   const warnings: string[] = [];
@@ -221,10 +226,12 @@ export async function anonymizeLeadSheetXlsx(
     }
   }
 
-  const detections = runDetectionEnsemble(ingested.units, {
-    enablePropagation: true,
-    seeds: extraSeeds,
-  });
+  const detections =
+    options.overrideDetections ??
+    runDetectionEnsemble(ingested.units, {
+      enablePropagation: true,
+      seeds: extraSeeds,
+    });
 
   // Preserve locked tags from existing session entities when matching canonical values
   const combinedVaultMap = new Map(options.vaultTagMap ?? []);

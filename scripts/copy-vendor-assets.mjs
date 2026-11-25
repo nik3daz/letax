@@ -21,9 +21,10 @@ function copyDirRecursive(srcDir, destDir) {
 
 export function stripCdnUrls(code) {
   return code
-    .replace(/https?:\/\/cdn\.jsdelivr\.net\/[^\s"'`\\)]*/g, './__local_only_cdn_disabled__')
+    .replace(/https?:\/\/(?:cdn|fastly)\.jsdelivr\.net\/[^\s"'`\\)]*/g, './__local_only_cdn_disabled__')
     .replace(/https?:\/\/tessdata\.projectnaptha\.com\/[^\s"'`\\)]*/g, './__local_only_cdn_disabled__')
-    .replace(/https?:\/\/unpkg\.com\/[^\s"'`\\)]*/g, './__local_only_cdn_disabled__');
+    .replace(/https?:\/\/unpkg\.com\/[^\s"'`\\)]*/g, './__local_only_cdn_disabled__')
+    .replace(/https?:\/\/huggingface\.co\/[^\s"'`\\)]*/g, './__local_only_cdn_disabled__');
 }
 
 export function copyVendorAssets(rootDir = ROOT) {
@@ -76,7 +77,15 @@ export function copyVendorAssets(rootDir = ROOT) {
     }
   }
 
-  // 4. Local tessdata folder placeholder (network downloads skipped in offline builds)
+  // 4. ZXing-WASM reader binary (for QR & French 2D-Doc barcode detection)
+  const zxingWasmSrc = path.join(rootDir, 'node_modules', 'zxing-wasm', 'dist', 'reader', 'zxing_reader.wasm');
+  const zxingDest = path.join(vendorRoot, 'zxing');
+  fs.mkdirSync(zxingDest, { recursive: true });
+  if (fs.existsSync(zxingWasmSrc)) {
+    fs.copyFileSync(zxingWasmSrc, path.join(zxingDest, 'zxing_reader.wasm'));
+  }
+
+  // 5. Local tessdata folder placeholder (network downloads skipped in offline builds)
   const tessdataDest = path.join(vendorRoot, 'tessdata');
   fs.mkdirSync(tessdataDest, { recursive: true });
   const readmePath = path.join(tessdataDest, 'README.txt');

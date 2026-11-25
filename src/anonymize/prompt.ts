@@ -2,6 +2,7 @@ export interface PromptPreambleOptions {
   taxYear: number;
   hasLeadSheet?: boolean;
   amountsRounded?: boolean;
+  salyCarryoverMarkdown?: string;
 }
 
 export function buildDefaultPromptPreamble(opts: PromptPreambleOptions): string {
@@ -34,6 +35,10 @@ export function buildDefaultPromptPreamble(opts: PromptPreambleOptions): string 
       '2. Express combined or FX-converted inputs as Excel formulas (e.g. `=85000+43400`), and cite `[DOC-n]` + box/line in the `Reference` column or cell notes.',
       '3. Record any assumptions or missing items in a `Notes` sheet/section and return the completed `.xlsx` file.',
     );
+  }
+
+  if (opts.salyCarryoverMarkdown?.trim()) {
+    lines.push('', opts.salyCarryoverMarkdown.trim());
   }
 
   return lines.join('\n');

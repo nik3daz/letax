@@ -25,6 +25,7 @@ export interface ExportOptions {
   generalizeAddresses?: boolean;
   roundAmounts?: boolean;
   hasLeadSheet?: boolean;
+  salyCarryoverMarkdown?: string;
 }
 
 export interface ExportedDocSection {
@@ -243,6 +244,7 @@ export function buildAnonymizedExport(
       taxYear: options.taxYear,
       hasLeadSheet: options.hasLeadSheet,
       amountsRounded: roundAmounts,
+      salyCarryoverMarkdown: options.salyCarryoverMarkdown,
     });
 
   const overviewBlocks: string[] = [];

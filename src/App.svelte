@@ -3,16 +3,18 @@
   import DetectionPanel from './app/components/DetectionPanel.svelte';
   import EntityPanel from './app/components/EntityPanel.svelte';
   import ExportPanel from './app/components/ExportPanel.svelte';
-  import LeadSheetPanel from './app/components/LeadSheetPanel.svelte';
+  import IntakePanel from './app/components/IntakePanel.svelte';
   import PageViewer from './app/components/PageViewer.svelte';
   import ReidentifyPanel from './app/components/ReidentifyPanel.svelte';
   import VaultPanel from './app/components/VaultPanel.svelte';
+  import VerifyRestorePanel from './app/components/VerifyRestorePanel.svelte';
   import { detectLocalOnlyStatus, type LocalOnlyStatus } from './app/offline';
   import { session, type ActiveTab } from './app/state.svelte';
-  import { getPipelineWorker } from './workers/client';
+  import { getNerWorker, getPipelineWorker } from './workers/client';
 
   let status = $state<LocalOnlyStatus>(detectLocalOnlyStatus());
   let workerReady = $state(false);
+  let nerTierLabel = $state('Lite');
   let dragOver = $state(false);
   let passwordInput = $state('');
   let fileInputEl = $state<HTMLInputElement | null>(null);
@@ -27,7 +29,7 @@
     const handleKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (session.activeTab !== 'review') return;
+      if (session.activeTab !== 'review' || session.reviewSubView !== 'viewer') return;
       if (e.key === 'j' || e.key === 'n') {
         e.preventDefault();
         session.selectNextDetection(1);
@@ -53,6 +55,13 @@
         workerReady = false;
       });
 
+    getNerWorker()
+      .warmBackgroundStandardTier()
+      .then((st) => {
+        nerTierLabel = st.activeTier === 'standard' ? 'Standard (ONNX)' : st.activeTier === 'max' ? 'Max' : 'Lite';
+      })
+      .catch(() => undefined);
+
     return () => {
       window.removeEventListener('online', updateStatus);
       window.removeEventListener('offline', updateStatus);
@@ -70,13 +79,11 @@
     await session.ingestFiles(batch);
   }
 
-  const tabs: Array<{ id: ActiveTab; label: string }> = [
-    { id: 'review', label: '1. Review Docs' },
-    { id: 'entities', label: '2. Entities & Roles' },
-    { id: 'export', label: '3. Export for LLM' },
-    { id: 'reidentify', label: '4. Re-identify Text' },
-    { id: 'leadsheet', label: '5. Lead Sheet XLSX' },
-    { id: 'vault', label: '6. Local PII Vault' },
+  const primarySteps: Array<{ id: ActiveTab; label: string }> = [
+    { id: 'intake', label: '1. Client & Files' },
+    { id: 'review', label: '2. Review PII & Entities' },
+    { id: 'export', label: '3. Export Bundle' },
+    { id: 'restore', label: '4. Verify & Restore' },
   ];
 </script>
 
@@ -94,25 +101,46 @@
   }}
   style="display: flex; flex-direction: column; height: 100vh; width: 100vw; overflow: hidden; outline: {dragOver ? '3px dashed var(--accent)' : 'none'}; outline-offset: -4px;"
 >
-  <header style="display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; justify-content: space-between; padding: 0.6rem 1rem; background: var(--bg-panel); border-bottom: 1px solid var(--border);">
-    <div style="display: flex; align-items: center; gap: 0.85rem;">
+  <header style="display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; justify-content: space-between; padding: 0.55rem 1rem; background: var(--bg-panel); border-bottom: 1px solid var(--border);">
+    <div style="display: flex; align-items: center; gap: 0.85rem; flex-wrap: wrap;">
       <div>
         <strong style="font-size: 1.1rem; letter-spacing: -0.01em;">letax</strong>
-        <span style="font-size: 0.78rem; color: var(--text-muted); margin-left: 0.4rem;">US &amp; FR Local Anonymizer</span>
+        <span style="font-size: 0.76rem; color: var(--text-muted); margin-left: 0.35rem;">US &amp; FR Tax Prep Anonymizer</span>
       </div>
 
-      <nav style="display: flex; gap: 0.3rem; flex-wrap: wrap;">
-        {#each tabs as t}
+      <nav aria-label="Preparer workflow steps" style="display: flex; gap: 0.3rem; flex-wrap: wrap;">
+        {#each primarySteps as s}
           <button
             type="button"
-            class={session.activeTab === t.id ? 'primary' : ''}
-            onclick={() => (session.activeTab = t.id)}
+            class={session.activeTab === s.id ? 'primary' : ''}
+            onclick={() => (session.activeTab = s.id)}
             style="font-size: 0.8rem; padding: 0.32rem 0.65rem;"
           >
-            {t.label}
+            {s.label}
           </button>
         {/each}
       </nav>
+
+      <div style="display: flex; gap: 0.25rem; padding-left: 0.45rem; border-left: 1px solid var(--border);">
+        <button
+          type="button"
+          class={session.activeTab === 'reidentify' ? 'primary' : ''}
+          onclick={() => (session.activeTab = 'reidentify')}
+          style="font-size: 0.75rem; padding: 0.28rem 0.55rem;"
+          title="Secondary utility: paste plain-text chat answers to restore [[TAGS]]"
+        >
+          Text Q&amp;A
+        </button>
+        <button
+          type="button"
+          class={session.activeTab === 'vault' ? 'primary' : ''}
+          onclick={() => (session.activeTab = 'vault')}
+          style="font-size: 0.75rem; padding: 0.28rem 0.55rem;"
+          title="Encrypted IndexedDB Client PII Vault & .letaxvault backups"
+        >
+          Vault
+        </button>
+      </div>
     </div>
 
     <div style="display: flex; align-items: center; gap: 0.45rem; font-size: 0.78rem;">
@@ -120,12 +148,12 @@
         bind:this={fileInputEl}
         type="file"
         multiple
-        accept=".pdf,.png,.jpg,.jpeg,.webp"
+        accept=".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xlsm"
         style="display: none;"
         onchange={(e) => void handleFileList((e.currentTarget as HTMLInputElement).files)}
       />
-      <button type="button" onclick={() => fileInputEl?.click()}>+ Add PDF / Scan</button>
-      <button type="button" onclick={() => session.loadSyntheticDemo()}>Demo Packet</button>
+      <button type="button" onclick={() => fileInputEl?.click()}>+ Add Files</button>
+      <button type="button" onclick={() => void session.loadSyntheticDemo(true)}>Demo Packet</button>
       <button type="button" class="danger" onclick={() => session.clearSession()} disabled={session.docs.length === 0}>
         Clear Session
       </button>
@@ -169,22 +197,73 @@
     </div>
   {/if}
 
-  <main style="flex: 1; min-height: 0; padding: 0.75rem;">
-    {#if session.activeTab === 'review'}
-      <div style="display: grid; grid-template-columns: 1fr 390px; gap: 0.75rem; height: 100%;">
-        <PageViewer />
-        <DetectionPanel />
+  <main style="flex: 1; min-height: 0; padding: 0.75rem; display: flex; flex-direction: column;">
+    {#if session.activeTab === 'intake'}
+      <div style="flex: 1; min-height: 0;">
+        <IntakePanel />
       </div>
-    {:else if session.activeTab === 'entities'}
-      <EntityPanel />
+    {:else if session.activeTab === 'review'}
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.55rem; gap: 0.5rem;">
+        <div style="display: inline-flex; gap: 0.3rem;">
+          <button
+            type="button"
+            class={session.reviewSubView === 'viewer' ? 'primary' : ''}
+            onclick={() => (session.reviewSubView = 'viewer')}
+            style="font-size: 0.78rem; padding: 0.26rem 0.65rem;"
+          >
+            Document &amp; Spreadsheet Viewer ({session.detections.filter((d) => d.status !== 'rejected').length} spans)
+          </button>
+          <button
+            type="button"
+            class={session.reviewSubView === 'entities' ? 'primary' : ''}
+            onclick={() => (session.reviewSubView = 'entities')}
+            style="font-size: 0.78rem; padding: 0.26rem 0.65rem;"
+          >
+            Entities &amp; Roles ({session.entities.length})
+          </button>
+        </div>
+
+        <div style="display: flex; gap: 0.75rem; align-items: center; font-size: 0.8rem;">
+          <label style="display: flex; gap: 0.35rem; align-items: center; cursor: pointer; color: {session.paranoidMode ? 'var(--warn)' : 'var(--text-muted)'};">
+            <input
+              type="checkbox"
+              checked={session.paranoidMode}
+              onchange={(e) => session.setParanoidMode((e.currentTarget as HTMLInputElement).checked)}
+            />
+            Paranoid Mode (redact all non-label proper nouns &amp; codes)
+          </label>
+          <button type="button" class="primary" onclick={() => (session.activeTab = 'export')} style="font-size: 0.78rem; padding: 0.26rem 0.65rem;">
+            Next: 3. Export Bundle →
+          </button>
+        </div>
+      </div>
+
+      <div style="flex: 1; min-height: 0;">
+        {#if session.reviewSubView === 'viewer'}
+          <div style="display: grid; grid-template-columns: 1fr 390px; gap: 0.75rem; height: 100%;">
+            <PageViewer />
+            <DetectionPanel />
+          </div>
+        {:else}
+          <EntityPanel />
+        {/if}
+      </div>
     {:else if session.activeTab === 'export'}
-      <ExportPanel />
+      <div style="flex: 1; min-height: 0;">
+        <ExportPanel />
+      </div>
+    {:else if session.activeTab === 'restore'}
+      <div style="flex: 1; min-height: 0;">
+        <VerifyRestorePanel />
+      </div>
     {:else if session.activeTab === 'reidentify'}
-      <ReidentifyPanel />
-    {:else if session.activeTab === 'leadsheet'}
-      <LeadSheetPanel />
+      <div style="flex: 1; min-height: 0;">
+        <ReidentifyPanel />
+      </div>
     {:else if session.activeTab === 'vault'}
-      <VaultPanel />
+      <div style="flex: 1; min-height: 0;">
+        <VaultPanel />
+      </div>
     {/if}
   </main>
 
@@ -192,19 +271,9 @@
     <span>{session.statusMessage}</span>
     <span>
       Client: <strong style="color: var(--text);">{session.activeClientLabel}</strong> · Tax Year:
-      <input
-        type="number"
-        min="2000"
-        max="2040"
-        bind:value={session.taxYear}
-        style="width: 68px; padding: 0.1rem 0.3rem; font-size: 0.75rem; margin-left: 0.25rem;"
-      />
-      · Preparer:
-      <input
-        type="text"
-        bind:value={session.preparerName}
-        style="width: 110px; padding: 0.1rem 0.35rem; font-size: 0.75rem; margin-left: 0.25rem;"
-      />
+      <strong style="color: var(--text);">{session.taxYear}</strong> · Preparer:
+      <strong style="color: var(--text);">{session.preparerName}</strong> · NER:
+      <strong style="color: var(--text);">{nerTierLabel}</strong>
     </span>
   </footer>
 </div>

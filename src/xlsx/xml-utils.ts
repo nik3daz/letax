@@ -290,3 +290,29 @@ export function parseWorksheetCells(sheetXml: string, sharedStrings: string[]): 
 
   return map;
 }
+
+export interface ParsedWorkbookSnapshot {
+  zip: JSZip;
+  sharedStrings: string[];
+  sheets: SheetEntryInfo[];
+  cellsBySheet: Map<string, Map<string, CellSnapshot>>;
+}
+
+/**
+ * Shared helper to unzip an `.xlsx` buffer and parse all worksheet cells (including shifted shared formulas)
+ * in one pass.
+ */
+export async function loadWorkbookSnapshot(xlsxBytes: Uint8Array): Promise<ParsedWorkbookSnapshot> {
+  const zip = await JSZip.loadAsync(xlsxBytes);
+  const ssXml = (await zip.file('xl/sharedStrings.xml')?.async('string')) ?? '';
+  const sharedStrings = ssXml ? parseSharedStringsXml(ssXml) : [];
+  const sheets = await discoverWorkbookSheets(zip);
+  const cellsBySheet = new Map<string, Map<string, CellSnapshot>>();
+
+  for (const s of sheets) {
+    const xml = (await zip.file(s.path)?.async('string')) ?? '';
+    cellsBySheet.set(s.name, parseWorksheetCells(xml, sharedStrings));
+  }
+
+  return { zip, sharedStrings, sheets, cellsBySheet };
+}

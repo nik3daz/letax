@@ -1,4 +1,5 @@
 import type { DocMeta, Rect, TextUnit } from '../core/types';
+import type { DetectedBarcodeRegion } from '../ocr/barcode';
 
 export interface PageSize {
   width: number;
@@ -18,6 +19,7 @@ export interface IngestedDocument {
   pageSizes: PageSize[];
   units: TextUnit[];
   formFields: ExtractedFormField[];
+  barcodeRegions?: Array<DetectedBarcodeRegion & { page: number }>;
   droppedHiddenCount: number;
   ocrWarnings: string[];
 }
