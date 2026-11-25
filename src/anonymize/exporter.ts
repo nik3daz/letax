@@ -2,7 +2,9 @@ import type { Detection, PiiType, TextUnit } from '../core/types';
 import type { IngestedDocument } from '../ingest/types';
 import {
   classifyTaxDocument,
+  escapeMarkdownTableCell,
   extractStructuredFieldsFromAnonymizedText,
+  formatPageTextAsMarkdown,
   type StructuredField,
 } from '../structure/builder';
 import { buildDetectionToEntityMap, formatDetectionTag, type SessionEntity } from './entities';
@@ -27,8 +29,10 @@ export interface ExportOptions {
 
 export interface ExportedDocSection {
   docId: string;
+  citeId: string;
   label: string;
   docType: string;
+  pageCount: number;
   fields: StructuredField[];
   markdownBody: string;
 }
@@ -42,6 +46,8 @@ export interface AnonymizedExportBundle {
   sections: ExportedDocSection[];
   /** Map from exact `[[TAG]]` to canonical real PII string for local re-identification. */
   tagMap: Map<string, string>;
+  /** Map from `[DOC-n]` citation token to original local document filename. */
+  docCitationMap: Map<string, string>;
   replacementCounts: Partial<Record<PiiType, number>>;
   totalReplacements: number;
 }
@@ -143,6 +149,7 @@ export function buildAnonymizedExport(
     }
   }
 
+  const docCitationMap = new Map<string, string>();
   const replacementCounts: Partial<Record<PiiType, number>> = {};
   const unlinkedCounters = new Map<PiiType, number>();
   const sections: ExportedDocSection[] = [];
@@ -151,6 +158,8 @@ export function buildAnonymizedExport(
     const doc = ingestedDocs[i];
     const docType = classifyTaxDocument(doc);
     const label = `Document ${i + 1}`;
+    const citeId = `[DOC-${i + 1}]`;
+    docCitationMap.set(citeId, doc.meta.fileName);
 
     const pageUnits = doc.units.filter((u) => u.kind === 'page');
     const formUnits = doc.units.filter((u) => u.kind === 'form');
@@ -179,6 +188,7 @@ export function buildAnonymizedExport(
       );
       return {
         field: fu.context ?? fu.id,
+        code: 'AcroForm',
         label: fu.context ?? 'Form Field',
         value: anonVal,
       };
@@ -186,20 +196,42 @@ export function buildAnonymizedExport(
 
     const extractedFields = extractStructuredFieldsFromAnonymizedText(anonPages);
     const allFields = [...formFields, ...extractedFields];
+    const pageCount = Math.max(1, anonPages.length);
 
-    const mdParts: string[] = [`## ${label} — ${docType}`];
+    const mdParts: string[] = [
+      `## ${label} — ${docType}`,
+      '',
+      `| Citation ID | Form Type | Pages | Extracted Fields |`,
+      `| --- | --- | --- | --- |`,
+      `| ${citeId} | ${escapeMarkdownTableCell(docType)} | ${pageCount} | ${allFields.length} |`,
+    ];
+
     if (allFields.length > 0) {
-      mdParts.push('', '### Structured Fields');
-      for (const f of allFields) {
-        mdParts.push(`- **${f.label}**: ${f.value}`);
-      }
+      mdParts.push(
+        '',
+        '### Structured Fields',
+        '',
+        '| Box / Code | Field Description | Value |',
+        '| --- | --- | --- |',
+        ...allFields.map(
+          (f) =>
+            `| ${escapeMarkdownTableCell(f.code)} | ${escapeMarkdownTableCell(f.label)} | ${escapeMarkdownTableCell(f.value)} |`,
+        ),
+      );
     }
-    mdParts.push('', '### Content', ...anonPages.map((p, idx) => (anonPages.length > 1 ? `#### Page ${idx + 1}\n${p}` : p)));
+
+    const formattedPages = anonPages.map((p, idx) => {
+      const body = formatPageTextAsMarkdown(p);
+      return anonPages.length > 1 ? `#### Page ${idx + 1}\n\n${body}` : body;
+    });
+    mdParts.push('', '### Content', '', ...formattedPages);
 
     sections.push({
       docId: doc.meta.id,
+      citeId,
       label,
       docType,
+      pageCount,
       fields: allFields,
       markdownBody: mdParts.join('\n'),
     });
@@ -213,7 +245,39 @@ export function buildAnonymizedExport(
       amountsRounded: roundAmounts,
     });
 
-  const documentsOnlyMarkdown = sections.map((s) => s.markdownBody).join('\n\n---\n\n');
+  const overviewBlocks: string[] = [];
+  if (sections.length > 0) {
+    overviewBlocks.push(
+      '## Packet Index',
+      '',
+      '| Citation ID | Section | Detected Form Type | Pages | Structured Fields |',
+      '| --- | --- | --- | --- | --- |',
+      ...sections.map(
+        (s) =>
+          `| ${s.citeId} | ${s.label} | ${escapeMarkdownTableCell(s.docType)} | ${s.pageCount} | ${s.fields.length} |`,
+      ),
+    );
+  }
+  if (entities.length > 0) {
+    overviewBlocks.push(
+      '',
+      '### Anonymized Entities in Packet',
+      '',
+      '| Placeholder Tag | Role | Category |',
+      '| --- | --- | --- |',
+      ...entities.map(
+        (e) =>
+          `| ${escapeMarkdownTableCell(e.tag)} | ${escapeMarkdownTableCell(e.role)} | ${escapeMarkdownTableCell(e.primaryType)} |`,
+      ),
+    );
+  }
+
+  const bodySections = sections.map((s) => s.markdownBody).join('\n\n---\n\n');
+  const documentsOnlyMarkdown =
+    overviewBlocks.length > 0 && bodySections
+      ? `${overviewBlocks.join('\n')}\n\n---\n\n${bodySections}`
+      : bodySections;
+
   const markdown = includePreamble ? `${preamble}\n\n---\n\n${documentsOnlyMarkdown}` : documentsOnlyMarkdown;
 
   const jsonPayload = {
@@ -226,6 +290,7 @@ export function buildAnonymizedExport(
       primaryType: e.primaryType,
     })),
     documents: sections.map((s) => ({
+      citeId: s.citeId,
       label: s.label,
       docType: s.docType,
       fields: s.fields,
@@ -245,6 +310,7 @@ export function buildAnonymizedExport(
     plainText,
     sections,
     tagMap,
+    docCitationMap,
     replacementCounts,
     totalReplacements,
   };

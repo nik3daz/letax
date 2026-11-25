@@ -9,6 +9,7 @@ import {
   stripAdjacentCivilities,
 } from '../../src/anonymize/generalizers';
 import { reidentifyText } from '../../src/anonymize/reidentify';
+import { renderMarkdownPreviewHtml } from '../../src/app/markdown';
 import { runDetectionEnsemble } from '../../src/detect/ensemble';
 import { ingestPdfBytes } from '../../src/ingest/pdf';
 import { generateSyntheticDemoPacket } from '../../src/ingest/synthetic-demo';
@@ -65,6 +66,9 @@ describe('M5 — Generalizers, Anonymized Markdown/JSON Export, Verification Gat
     });
 
     expect(bundle.markdown).toContain('# Anonymized Tax Packet — Instructions');
+    expect(bundle.markdown).toContain('## Packet Index');
+    expect(bundle.markdown).toContain('| [DOC-1] | Document 1 | US Form W-2 |');
+    expect(bundle.markdown).toContain('| Box / Code | Field Description | Value |');
     expect(bundle.markdown).toContain('## Document 1 — US Form W-2');
     expect(bundle.markdown).toContain('## Document 2 — US Form 1040');
     expect(bundle.markdown).toContain("## Document 3 — FR Avis d'imposition");
@@ -75,6 +79,18 @@ describe('M5 — Generalizers, Anonymized Markdown/JSON Export, Verification Gat
     expect(bundle.markdown).toContain('[state: MA]');
     expect(bundle.markdown).toContain('[département: 75]');
     expect(bundle.markdown).toContain('[country: FR]');
+    expect(bundle.docCitationMap.get('[DOC-1]')).toBe(packet[0].fileName);
+
+    // Safe GFM preview renders HTML tables + badge highlights while escaping raw HTML/external images
+    const previewHtml = renderMarkdownPreviewHtml(
+      bundle.markdown + '\n\n<script>alert(1)</script>\n\n![ext](https://evil.example/pixel.png)',
+    );
+    expect(previewHtml).toContain('<table>');
+    expect(previewHtml).toContain('<mark class="md-tag">[[TAXPAYER]]</mark>');
+    expect(previewHtml).toContain('<span class="md-doc-ref">[DOC-1]</span>');
+    expect(previewHtml).not.toContain('<script>');
+    expect(previewHtml).toContain('&lt;script&gt;');
+    expect(previewHtml).not.toContain('<img');
 
     // Exact monetary figures remain visible
     expect(bundle.markdown).toContain('$128,400.00');

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { sha256Hex } from '../../core/util';
+  import { renderRawMarkdownHighlightedHtml } from '../markdown';
   import { session } from '../state.svelte';
+  import MarkdownPreview from './MarkdownPreview.svelte';
 
   type OutputFormat = 'markdown' | 'json' | 'plain';
 
@@ -45,25 +47,7 @@
     URL.revokeObjectURL(url);
   }
 
-  function escapeHtml(s: string): string {
-    return s
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
-  }
-
-  const highlightedHtml = $derived.by(() => {
-    const safe = escapeHtml(displayedOutput);
-    return safe
-      .replace(
-        /(\[\[[^\]]+\]\])/g,
-        '<mark style="background: rgba(56, 189, 248, 0.25); color: #7dd3fc; padding: 0 3px; border-radius: 3px; font-weight: 600;">$1</mark>',
-      )
-      .replace(
-        /(\[(?:age at 31 Dec \d{4}: \d+|state: [A-Z]{2}|département: [0-9AB]{2,3}|country: [A-Z]{2})\])/g,
-        '<span style="color: #86efac;">$1</span>',
-      );
-  });
+  const highlightedNonMarkdownHtml = $derived(renderRawMarkdownHighlightedHtml(displayedOutput, true));
 </script>
 
 <section style="display: grid; grid-template-columns: 340px 1fr; gap: 0.85rem; height: 100%;">
@@ -178,11 +162,18 @@
     </div>
   </aside>
 
-  <div style="background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.9rem; overflow: auto;">
+  <div style="background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; padding: 0.65rem; overflow: hidden; display: flex; flex-direction: column;">
     {#if session.docs.length === 0}
-      <p style="color: var(--text-muted);">Load documents first to preview anonymized LLM output.</p>
+      <p style="margin: 0.35rem; color: var(--text-muted);">Load documents first to preview anonymized LLM output.</p>
+    {:else if format === 'markdown'}
+      <MarkdownPreview
+        markdown={displayedOutput}
+        title="Anonymized Packet Preview (documents.md + PROMPT.md)"
+      />
     {:else}
-      <pre style="margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 0.83rem; line-height: 1.5;">{@html highlightedHtml}</pre>
+      <div style="flex: 1; overflow: auto; padding: 0.5rem;">
+        <pre style="margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 0.83rem; line-height: 1.5;">{@html highlightedNonMarkdownHtml}</pre>
+      </div>
     {/if}
   </div>
 </section>

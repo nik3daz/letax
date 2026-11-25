@@ -25,6 +25,7 @@
     "hash-wasm": "^4.11.0",
     "jszip": "^3.10.1",
     "libphonenumber-js": "^1.11.12",
+    "marked": "^15.0.12",
     "papaparse": "^5.4.1",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^4.7.76",

@@ -9,6 +9,7 @@
   } from '../../xlsx/reidentify-xlsx';
   import { generateSyntheticLeadSheetXlsx } from '../../xlsx/synthetic-leadsheet';
   import { session } from '../state.svelte';
+  import MarkdownPreview from './MarkdownPreview.svelte';
 
   let originalXlsxBytes = $state<Uint8Array | null>(null);
   let originalFileName = $state<string>('');
@@ -225,8 +226,11 @@
         </button>
       </div>
 
-      <div style="flex: 1; overflow: auto; background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px; padding: 0.65rem;">
-        <pre style="margin: 0; white-space: pre-wrap; font-size: 0.78rem;">{anonResult.markdownTables}</pre>
+      <div style="flex: 1; min-height: 220px; display: flex; flex-direction: column;">
+        <MarkdownPreview
+          markdown={anonResult.markdownTables}
+          title="Anonymized Lead Sheet Grid Preview"
+        />
       </div>
     {:else}
       <p style="color: var(--text-muted); font-size: 0.85rem;">

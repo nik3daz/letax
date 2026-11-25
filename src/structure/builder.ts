@@ -2,8 +2,16 @@ import type { IngestedDocument } from '../ingest/types';
 
 export interface StructuredField {
   field: string;
+  code: string;
   label: string;
   value: string;
+}
+
+export function escapeMarkdownTableCell(raw: string): string {
+  return raw
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\|/g, '\\|')
+    .trim();
 }
 
 export function classifyTaxDocument(ingested: IngestedDocument): string {
@@ -29,7 +37,7 @@ export function classifyTaxDocument(ingested: IngestedDocument): string {
 }
 
 /**
- * Extract clean `{ field, label, value }` rows from anonymized document text
+ * Extract clean `{ field, code, label, value }` rows from anonymized document text
  * (combining Box/Line/Cerfa entries and key: value lines).
  */
 export function extractStructuredFieldsFromAnonymizedText(anonymizedPageTexts: string[]): StructuredField[] {
@@ -52,15 +60,133 @@ export function extractStructuredFieldsFromAnonymizedText(anonymizedPageTexts: s
 
         // Detect US Box/Line or French Cerfa box code (1AJ, 1BJ, 2DC, etc.)
         const boxMatch = /^(?:(Box\s+[0-9a-z]+|Line\s+[0-9a-z]+|[1-8][A-Z]{2})\b\s*[-–—]?\s*)(.*)$/i.exec(rawLabel);
-        const fieldCode = boxMatch ? boxMatch[1].toUpperCase().replace(/\s+/g, '_') : rawLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-        const label = boxMatch && boxMatch[2] ? `${boxMatch[1]} — ${boxMatch[2]}` : rawLabel;
+        const code = boxMatch ? boxMatch[1] : '—';
+        const fieldCode = boxMatch
+          ? boxMatch[1].toUpperCase().replace(/\s+/g, '_')
+          : rawLabel
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '_')
+              .replace(/^_|_$/g, '');
+        const cleanLabel = boxMatch && boxMatch[2] ? boxMatch[2].trim() : rawLabel;
         const dedup = `${fieldCode}:${val}`;
         if (seen.has(dedup)) continue;
         seen.add(dedup);
-        fields.push({ field: fieldCode, label, value: val });
+        fields.push({ field: fieldCode, code, label: cleanLabel, value: val });
       }
     }
   }
 
   return fields;
+}
+
+/**
+ * Convert extracted page text into human-readable Markdown by turning consecutive
+ * `Key: Value` blocks and aligned multi-column rows into GFM tables while preserving
+ * headings and free-form prose paragraphs verbatim.
+ */
+export function formatPageTextAsMarkdown(pageText: string): string {
+  const rawLines = pageText.split('\n');
+  const outBlocks: string[] = [];
+
+  type ParsedLine =
+    | { kind: 'blank' }
+    | { kind: 'kv'; pairs: Array<{ k: string; v: string }> }
+    | { kind: 'cols'; cols: string[] }
+    | { kind: 'prose'; text: string };
+
+  const parsed: ParsedLine[] = rawLines.map((raw) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return { kind: 'blank' };
+
+    const segments = trimmed.split(/\s{3,}/).map((s) => s.trim()).filter(Boolean);
+    const kvPairs: Array<{ k: string; v: string }> = [];
+    let allKv = segments.length > 0;
+    for (const seg of segments) {
+      const m = /^([^:]{2,65}?)\s*:\s*(.+)$/.exec(seg);
+      if (m) {
+        kvPairs.push({ k: m[1].trim(), v: m[2].trim() });
+      } else {
+        allKv = false;
+        break;
+      }
+    }
+    if (allKv && kvPairs.length > 0) {
+      return { kind: 'kv', pairs: kvPairs };
+    }
+
+    if (segments.length >= 2) {
+      return { kind: 'cols', cols: segments };
+    }
+
+    return { kind: 'prose', text: trimmed };
+  });
+
+  let i = 0;
+  while (i < parsed.length) {
+    const cur = parsed[i];
+    if (cur.kind === 'blank') {
+      i++;
+      continue;
+    }
+
+    // Group consecutive key-value lines into a clean 2-column | Field | Value | table
+    if (cur.kind === 'kv') {
+      const rows: Array<{ k: string; v: string }> = [];
+      let lineCount = 0;
+      while (i < parsed.length && parsed[i].kind === 'kv') {
+        rows.push(...(parsed[i] as { kind: 'kv'; pairs: Array<{ k: string; v: string }> }).pairs);
+        lineCount++;
+        i++;
+      }
+      if (rows.length >= 2) {
+        const tbl = [
+          '| Field | Value |',
+          '| --- | --- |',
+          ...rows.map((r) => `| ${escapeMarkdownTableCell(r.k)} | ${escapeMarkdownTableCell(r.v)} |`),
+        ];
+        outBlocks.push(tbl.join('\n'));
+      } else if (rows.length === 1) {
+        outBlocks.push(`**${rows[0].k}:** ${rows[0].v}`);
+      } else if (lineCount > 0) {
+        i++;
+      }
+      continue;
+    }
+
+    // Group consecutive aligned multi-column lines with matching column counts into a GFM table
+    if (cur.kind === 'cols') {
+      const colCount = cur.cols.length;
+      const group: string[][] = [];
+      while (i < parsed.length) {
+        const next = parsed[i];
+        if (next.kind === 'cols' && next.cols.length === colCount) {
+          group.push(next.cols);
+          i++;
+        } else {
+          break;
+        }
+      }
+      if (group.length >= 2) {
+        const header = group[0].map((c) => escapeMarkdownTableCell(c));
+        const sep = header.map(() => '---');
+        const body = group
+          .slice(1)
+          .map((r) => `| ${r.map((c) => escapeMarkdownTableCell(c)).join(' | ')} |`);
+        outBlocks.push([`| ${header.join(' | ')} |`, `| ${sep.join(' | ')} |`, ...body].join('\n'));
+      } else {
+        outBlocks.push(group[0].join(' · '));
+      }
+      continue;
+    }
+
+    // Group consecutive prose lines
+    const proseLines: string[] = [];
+    while (i < parsed.length && parsed[i].kind === 'prose') {
+      proseLines.push((parsed[i] as { kind: 'prose'; text: string }).text);
+      i++;
+    }
+    outBlocks.push(proseLines.join('\n'));
+  }
+
+  return outBlocks.join('\n\n');
 }

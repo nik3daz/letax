@@ -13,6 +13,8 @@ import { generateVariants, type SeedPiiEntry } from '../detect/propagate';
 import type { IngestedDocument } from '../ingest/types';
 import {
   buildXmlTElement,
+  colIndexToLetters,
+  colLettersToIndex,
   decodeXmlEntities,
   discoverWorkbookSheets,
   encodeXmlText,
@@ -448,20 +450,47 @@ export async function renderXlsxAsMarkdownTables(xlsxBytes: Uint8Array): Promise
     const cells = parseWorksheetCells(sXml, sharedStrings);
     if (cells.size === 0) continue;
 
-    const rowsByNum = new Map<number, Array<{ col: string; val: string }>>();
+    const usedColIndices = new Set<number>();
+    const rowsByNum = new Map<number, Map<number, string>>();
+
     for (const [ref, cell] of cells.entries()) {
+      const hasDisplay = cell.value.trim() !== '' || (cell.hasFormula && Boolean(cell.formula));
+      if (!hasDisplay) continue;
       const { col, row } = splitCellRef(ref);
-      const list = rowsByNum.get(row) ?? [];
-      const display = cell.hasFormula && cell.formula ? `${cell.value} (=${cell.formula})` : cell.value;
-      list.push({ col, val: display });
-      rowsByNum.set(row, list);
+      const colIdx = colLettersToIndex(col);
+      usedColIndices.add(colIdx);
+
+      const rowMap = rowsByNum.get(row) ?? new Map<number, string>();
+      const display =
+        cell.hasFormula && cell.formula
+          ? cell.value !== ''
+            ? `${cell.value} (=${cell.formula})`
+            : `=${cell.formula}`
+          : cell.value;
+      rowMap.set(
+        colIdx,
+        display
+          .replace(/\r?\n+/g, ' ')
+          .replace(/\|/g, '\\|')
+          .trim(),
+      );
+      rowsByNum.set(row, rowMap);
     }
 
-    const lines = [`### Sheet: ${sheet.name}`, '', '| Row | Cells |', '| --- | --- |'];
+    if (rowsByNum.size === 0) continue;
+    const sortedCols = [...usedColIndices].sort((a, b) => a - b);
+    const colHeaders = sortedCols.map((idx) => colIndexToLetters(idx));
+    const lines = [
+      `### Sheet: ${sheet.name}`,
+      '',
+      `| Row | ${colHeaders.join(' | ')} |`,
+      `| --- | ${colHeaders.map(() => '---').join(' | ')} |`,
+    ];
+
     for (const rNum of [...rowsByNum.keys()].sort((a, b) => a - b)) {
-      const items = rowsByNum.get(rNum)!;
-      const summary = items.map((i) => `${i.col}${rNum}: ${i.val.replace(/\|/g, '\\|')}`).join(' · ');
-      lines.push(`| ${rNum} | ${summary} |`);
+      const rowMap = rowsByNum.get(rNum)!;
+      const vals = sortedCols.map((cIdx) => rowMap.get(cIdx) ?? '');
+      lines.push(`| ${rNum} | ${vals.join(' | ')} |`);
     }
     sections.push(lines.join('\n'));
   }

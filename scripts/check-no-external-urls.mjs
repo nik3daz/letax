@@ -36,6 +36,7 @@ const ALLOWED_URL_PREFIXES = [
   'https://stuk.github.io/jszip/',
   'https://github.com/nodeca/pako/',
   'https://github.com/mholt/PapaParse',
+  'https://github.com/markedjs/marked',
   'https://github.com/Hopding/pdf-lib',
   'https://mozilla.github.io/pdf.js',
   'https://github.com/mozilla/pdf.js',

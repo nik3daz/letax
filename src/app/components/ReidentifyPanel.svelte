@@ -2,6 +2,7 @@
   import { reidentifyText } from '../../anonymize/reidentify';
   import { sha256Hex } from '../../core/util';
   import { session } from '../state.svelte';
+  import MarkdownPreview from './MarkdownPreview.svelte';
 
   let llmInput = $state<string>('');
   let copyFeedback = $state<string>('');
@@ -51,8 +52,12 @@
       </div>
     {/if}
 
-    <div style="flex: 1; overflow: auto; background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px; padding: 0.75rem;">
-      <pre style="margin: 0; white-space: pre-wrap; word-break: break-word; font-size: 0.85rem; line-height: 1.45;">{result.restoredText || 'Restored output will appear here locally…'}</pre>
+    <div style="flex: 1; min-height: 0; display: flex; flex-direction: column;">
+      <MarkdownPreview
+        markdown={result.restoredText}
+        title="Restored Output"
+        emptyText="Restored output will appear here locally…"
+      />
     </div>
   </div>
 </section>

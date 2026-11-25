@@ -37,10 +37,15 @@ test('M0/M5 E2E: loads offline-capable app, runs full demo pipeline, asserts zer
   await page.getByRole('button', { name: 'Demo Packet', exact: true }).click();
   await expect(page.getByText(/Loaded 3 document\(s\)/)).toBeVisible({ timeout: 30_000 });
 
-  // Switch to Export for LLM tab and verify gate passes with zero leaks
+  // Switch to Export for LLM tab and verify rendered Markdown tables + Raw Markdown toggle
   await page.getByRole('button', { name: '3. Export for LLM', exact: true }).click();
   await expect(page.getByText('Verification Gate PASSED')).toBeVisible();
+  await expect(page.locator('.md-rendered table').first()).toBeVisible();
   await expect(page.getByText('[[TAXPAYER]]').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Raw Markdown', exact: true }).click();
+  await expect(page.locator('pre.md-raw')).toBeVisible();
+  await page.getByRole('button', { name: 'Rendered', exact: true }).click();
+  await expect(page.locator('.md-rendered table').first()).toBeVisible();
 
   // Switch to Re-identify Text tab and verify round-trip restoration
   await page.getByRole('button', { name: '4. Re-identify Text', exact: true }).click();
