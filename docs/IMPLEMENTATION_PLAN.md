@@ -76,6 +76,17 @@ See [DESIGN.md](./DESIGN.md) for the reasoning behind each choice and [PROGRESS.
 
 **Exit (MVP):** lead sheet + document packet → bundle (0 leaks across all XML parts and Markdown) → simulated LLM-filled XLSX/Markdown → re-identified lead sheet with formulas, leading zeros, and formatting preserved.
 
+## M5c — Audit References, Formula Merging, & Step 4 Verification (DESIGN §6B.2–6B.6)
+- [ ] Citable `[DOC-1]`, `[DOC-2]`, … document IDs in `documents.md` + `PROMPT.md` instructions for formula-based entries and `Reference` column / note citations.
+- [ ] Local `[DOC-n] → original filename` restoration in Step 5 across `Reference` cells and cell comments/notes.
+- [ ] Formula-capable Merge Mode: accept new `<f>` / `=...` formulas in empty/input cells while keeping existing template formulas locked; validate against external workbook links / unsafe functions; set `fullCalcOnLoad="1"` in `xl/workbook.xml`.
+- [ ] Step 4 verification suite in `LeadSheetPanel.svelte`:
+  - Number & formula-operand grounding against cited `[DOC-n]` in `documents.md`.
+  - Taxpayer vs. Spouse (`Declarant 1` / `Declarant 2`) column swap check.
+  - EUR/USD currency & FX sanity check + `#REF!`/`#VALUE!`/`#NAME?` scan.
+  - Generalized-value (`age`/`state` vs. `[[TAG]]`) & template-scope check.
+  - Optional two-model `.xlsx` cell-by-cell diff (ChatGPT vs. Gemini).
+
 ## M6 — OCR
 - [x] Tesseract.js local integration (`src/ocr/tesseract.ts`) with CDN URLs stripped at build time and graceful fallback when local `.traineddata.gz` files are absent.
 - [x] Self-hosted `eng.traineddata.gz` + `fra.traineddata.gz` downloaded into `public/vendor/tessdata/` (and copied to `dist/vendor/tessdata/` on build); multi-worker pool still pending.

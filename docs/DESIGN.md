@@ -324,14 +324,16 @@ XLSX files leak in more places than their visible cells:
 Implementation: unzip the file (JSZip), **patch the XML parts surgically** (replace PII strings inside `sharedStrings.xml`, sheet XML, and comments; blank docProps; delete the risky parts and their relationships), then rezip. This keeps styles, formulas, column widths, and layout intact, so the LLM sees the same structure. The verification gate byte-scans **every** XML part in the output.
 
 ### 6B.2 Bundle for the LLM
-`letax_bundle_<clientTag>_<date>.zip`:
+`letax_bundle_<clientTag>_<date>.zip` (or 3 loose files for ChatGPT/Gemini):
 - `leadsheet_anon.xlsx`
-- `docs/01_W-2_[[EMPLOYER_1]].md`, … (+ optional `docs/*.json`, + optional redacted `*.pdf`)
+- `docs/01_W-2_[[EMPLOYER_1]].md`, … (or combined `documents.md`), where each document has a short citable ID (`[DOC-1] US Form W-2`, `[DOC-2] FR Avis d'imposition`, …) and real filenames are omitted.
 - `PROMPT.md`, which tells the LLM to:
   - fill the lead sheet from the docs;
   - **keep all `[[TAGS]]` verbatim**;
+  - **express combined/converted figures as Excel formulas** (e.g. `=85000+43400`, `=B12*'2025 Cheatsheet'!D5`) in input cells rather than hardcoded totals;
+  - **cite `[DOC-n]` + box/line** in the `Reference` column (or cell notes) for every filled figure so team members can audit it;
   - not add, rename, or reorder sheets, rows, or columns;
-  - write values only into the marked input cells;
+  - not overwrite existing template formulas;
   - return an `.xlsx` file;
   - list any assumptions or open items in a separate `Notes` sheet.
 - A single-file fallback, `bundle.md` (everything concatenated, lead sheet rendered as Markdown tables), for LLMs that can't take ZIP or XLSX uploads.
@@ -341,9 +343,11 @@ Accepted inputs: `.xlsx` (preferred), `.csv`, or a pasted Markdown table.
 
 Two modes:
 1. **Patch mode** (default when the LLM returns XLSX): unzip, then replace tags with real values in every text part (shared strings, inline strings, comments, headers and footers, sheet names, defined names). Rich-text runs are normalized first, so a tag split across runs still matches.
-2. **Merge-into-original mode** (for when the LLM's tooling, e.g. a Python sandbox, rewrote the file and lost formatting or formulas): read only the **values** from the returned file by sheet and cell address, write them into a copy of the **original** lead sheet, then re-identify. This preserves the user's formulas and formatting exactly.
+2. **Merge-into-original mode** (for when the LLM's tooling, e.g. a Python sandbox, rewrote the file and lost formatting or formulas): read values **and new formulas** (`<f>` / `=...`) from the returned file by sheet and cell address, write them into a copy of the **original** lead sheet, then re-identify. Existing template formulas remain locked and protected.
 
 Correctness details:
+- **Formula support & recalculation.** Empty/input cells accept new Excel formulas (`<f>`) authored by the LLM (after a safety check rejecting external workbook links or `WEBSERVICE`/`HYPERLINK` URLs). Set `<calcPr fullCalcOnLoad="1"/>` in `xl/workbook.xml` so Excel recalculates all formulas on open.
+- **Audit reference restoration.** Resolve `[DOC-1]`, `[DOC-2]`, … citations in `Reference` cells and comments back to the original local filenames (e.g. `2025_W2_Jean_Dupont.pdf`) so team members can audit every figure without ever exposing filenames to the LLM.
 - **Type preservation.** IDs restored into cells are written as **text** with the `@` format, so leading zeros survive (ZIP `02134`, code postal `01000`, SSN `012-…`) and Excel doesn't turn them into numbers or dates.
 - **XML escaping** of restored values (`&`, `<`, quotes, accented characters).
 - **Fuzzy tag matching** for mutated tags (`[PERSON_1]`, `Person 1`, `[[person_1]]`). Ambiguous matches are surfaced for confirmation.
@@ -383,6 +387,15 @@ Behavior differs by product and plan and changes often, so it needs testing.
   3. `PROMPT.md`, or the prompt pasted directly into the chat
 
   The ZIP is still offered as an option.
+
+### 6B.6 Step 4 output verification (local post-LLM audit)
+Before a preparer signs off on `leadsheet_final.xlsx`, `letax` runs automated local checks on the LLM's returned sheet:
+1. **Number grounding:** trace every literal number and every operand inside LLM-written formulas (e.g. `=85000+43400`) back to the cited `[DOC-n]` (or any document) in `documents.md`. Unmatched numbers are flagged `"Unverified — check source"`.
+2. **Role / column swap check:** verify figures from `[[SPOUSE]]` documents aren't placed in `[[TAXPAYER]]` (`Declarant 1`) columns and vice versa.
+3. **Currency & FX sanity:** flag raw `€` values placed in `USD` cells without FX conversion (or vice versa), sign-convention anomalies, and newly introduced Excel errors (`#REF!`, `#VALUE!`, `#NAME?`).
+4. **Generalized-value & type check:** flag if a generalized age (`41`) or state (`MA`) was written into a `DOB` / full-address cell instead of `[[DOB_TAXPAYER]]` / `[[ADDRESS_TAXPAYER]]`, or if edits occurred outside `input` tabs/cells.
+5. **Coverage & `Notes` audit:** report `"X / Y expected input cells filled"` and surface items from the LLM's `Notes` sheet.
+6. **Two-model cross-check (optional):** drop both a ChatGPT-filled and a Gemini-filled `.xlsx` to diff them cell-by-cell and focus review on disagreements.
 
 ---
 
