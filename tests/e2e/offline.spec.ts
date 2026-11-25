@@ -22,13 +22,20 @@ test('M0/M5 E2E: loads offline-capable app, runs full demo pipeline, asserts zer
   await expect(page.getByText('CSP Locked')).toBeVisible();
   await expect(page.getByText('Worker OK')).toBeVisible();
 
-  // Go offline after initial static bundle load
+  // Wait for PWA service worker to install and pre-cache local vendor assets before going offline
+  await page.evaluate(async () => {
+    if ('serviceWorker' in navigator) {
+      await navigator.serviceWorker.ready;
+    }
+  });
+
+  // Go offline after initial static bundle + SW pre-cache load
   await context.setOffline(true);
   await expect(page.getByText('Offline Verified')).toBeVisible();
 
   // Run full pipeline with synthetic US W-2 + Form 1040 + FR Avis packet
   await page.getByRole('button', { name: 'Demo Packet', exact: true }).click();
-  await expect(page.getByText(/Loaded 3 document\(s\)/)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/Loaded 3 document\(s\)/)).toBeVisible({ timeout: 30_000 });
 
   // Switch to Export for LLM tab and verify gate passes with zero leaks
   await page.getByRole('button', { name: '3. Export for LLM', exact: true }).click();

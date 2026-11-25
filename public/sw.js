@@ -1,8 +1,24 @@
 const CACHE_NAME = 'letax-static-v1';
 
+const PRECACHE_URLS = [
+  './',
+  './index.html',
+  './vendor/pdfjs/pdf.worker.min.mjs',
+  './vendor/tesseract/worker.min.js',
+  './vendor/tesseract-core/tesseract-core-simd-lstm.wasm.js',
+  './vendor/tesseract-core/tesseract-core-simd-lstm.wasm',
+  './vendor/tessdata/eng.traineddata.gz',
+  './vendor/tessdata/fra.traineddata.gz',
+];
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(['./', './index.html'])).catch(() => undefined),
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.allSettled(PRECACHE_URLS.map((url) => cache.add(url))),
+      )
+      .catch(() => undefined),
   );
   self.skipWaiting();
 });

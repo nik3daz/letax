@@ -11,6 +11,7 @@ The `letax` core local-only web application has been implemented across mileston
 | Type & Svelte 5 Check | `npm run check` (`svelte-check --tsconfig ./tsconfig.json`) | **0 errors, 0 warnings** |
 | Unit & Integration Suite | `npm test` (`vitest run`) | **7 test files, 28 tests passing** |
 | Production Static Build + URL/CSP Gate | `npm run build` (`vite build && node scripts/check-no-external-urls.mjs dist`) | **Passed (0 disallowed external URLs, strict `<meta>` CSP verified)** |
+| Playwright Offline E2E | `npm run test:e2e` (`tests/e2e/offline.spec.ts`) | **1 passed (offline mode, 0 external requests)** |
 | Public-Only Source Audit | Verified zero internal registry or proxy references anywhere in repo | **Clean (0 matches)** |
 
 ---
@@ -74,9 +75,8 @@ The `letax` core local-only web application has been implemented across mileston
      - CC0 synthetic W-2 test split from Hugging Face (`singhsays/fake-w2-us-tax-form-dataset`): `fake-w2-test.parquet` (15 MB)
    - Downloaded into `fixtures/external/fr/`:
      - Official French Cerfa `2042` blank PDFs from `impots.gouv.fr`: `cerfa_2042_2025.pdf` (878 KB), `cerfa_2042_2026.pdf` (720 KB)
-3. **Playwright Browser Binary & Offline E2E Test — CONFIGURED (SANDBOX BLOCKED IN AGENT):**
-   - `playwright.config.ts` and `tests/e2e/offline.spec.ts` are added, and `chromium-1255` + `chromium_headless_shell-1255` are installed in `~/Library/Caches/ms-playwright/`.
-   - **Note:** Launching Chromium inside the agent's macOS seatbelt sandbox is killed with `SIGKILL`. Run `npm run test:e2e` directly in your terminal (with Node `>=20`, e.g. `nvm use 26`) to execute the headless E2E check.
+3. **Playwright Browser Binary & Offline E2E Test — COMPLETED:**
+   - `playwright.config.ts` and `tests/e2e/offline.spec.ts` verified with `npm run test:e2e` on Node 26 + Chromium (`1 passed`), confirming full offline operation after service worker pre-caching and zero external network requests.
 4. **M7 Browser ML NER Weights (Future Milestone):**
    - Int8 ONNX weights for GLiNER multi-PII / CamemBERT-NER once `transformers.js` / `onnxruntime-web` are added in M7.
 
