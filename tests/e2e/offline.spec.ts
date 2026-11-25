@@ -27,16 +27,16 @@ test('M0/M5 E2E: loads offline-capable app, runs full demo pipeline, asserts zer
   await expect(page.getByText('Offline Verified')).toBeVisible();
 
   // Run full pipeline with synthetic US W-2 + Form 1040 + FR Avis packet
-  await page.getByRole('button', { name: 'Demo Packet' }).click();
+  await page.getByRole('button', { name: 'Demo Packet', exact: true }).click();
   await expect(page.getByText(/Loaded 3 document\(s\)/)).toBeVisible({ timeout: 15_000 });
 
   // Switch to Export for LLM tab and verify gate passes with zero leaks
-  await page.getByRole('button', { name: '3. Export for LLM' }).click();
+  await page.getByRole('button', { name: '3. Export for LLM', exact: true }).click();
   await expect(page.getByText('Verification Gate PASSED')).toBeVisible();
   await expect(page.getByText('[[TAXPAYER]]').first()).toBeVisible();
 
   // Switch to Re-identify Text tab and verify round-trip restoration
-  await page.getByRole('button', { name: '4. Re-identify Text' }).click();
+  await page.getByRole('button', { name: '4. Re-identify Text', exact: true }).click();
   await page.locator('textarea').fill('Taxpayer [[TAXPAYER]] has SSN [[SSN_TAXPAYER]].');
   await expect(page.getByText('Taxpayer Sophia Laurent has SSN 987-65-4320.')).toBeVisible();
 
