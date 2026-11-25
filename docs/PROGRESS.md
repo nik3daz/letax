@@ -67,11 +67,13 @@ The `letax` core local-only web application has been implemented across mileston
 
 1. **Tesseract Offline Language Data (`eng` + `fra`) — COMPLETED:**
    - Downloaded `eng.traineddata.gz` (1.9 MB) and `fra.traineddata.gz` (595 KB) from `naptha/tessdata` (`4.0.0_fast`, Apache-2.0) into `public/vendor/tessdata/` (git-ignored) and verified `npm run build` copies them into `dist/vendor/tessdata/` cleanly.
-2. **External Public Benchmark Corpus (`fixtures/external/`, git-ignored) — PARTIAL:**
+2. **External Public Benchmark Corpus (`fixtures/external/`, git-ignored) — COMPLETED:**
    - Downloaded into `fixtures/external/us/`:
      - IRS blank fillable forms: `f1040.pdf`, `fw2.pdf`, `f1099nec.pdf`, `f1099int.pdf`
      - IRS MeF ATS Form 1040 fictitious test scenarios: `1040-mef-ats-scenario-2-10082024.pdf`, `1040-mef-ats-scenario-4-08142024.pdf`
-   - Still pending: French blank Cerfa `2042` (`impots.gouv.fr`) and CC0 synthetic `singhsays/fake-w2-us-tax-form-dataset`.
+     - CC0 synthetic W-2 test split from Hugging Face (`singhsays/fake-w2-us-tax-form-dataset`): `fake-w2-test.parquet` (15 MB)
+   - Downloaded into `fixtures/external/fr/`:
+     - Official French Cerfa `2042` blank PDFs from `impots.gouv.fr`: `cerfa_2042_2025.pdf` (878 KB), `cerfa_2042_2026.pdf` (720 KB)
 3. **Playwright Browser Binary (`npx playwright install chromium`) — BLOCKED ON NODE VERSION:**
    - Local environment is running **Node.js 18.17.1**, and Playwright 1.48+ requires **Node.js 20 or higher**. Upgrade Node to 20+ before running `npx playwright install chromium` and `npm run test:e2e`.
 4. **M7 Browser ML NER Weights (Future Milestone):**
