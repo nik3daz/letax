@@ -40,7 +40,39 @@ const CONTEXT_FIELD_RULES: LabelRule[] = [
 ];
 
 const NON_NAME_STOPWORDS =
-  /^(?:none|n\/a|na|single|married|head\s+of\s+household|widow|oui|non|total|montant|wages|salary|salaire|france|united\s+states|irs|direction\s+g[eé]n[eé]rale|imp[oô]ts|r[eé]publique\s+fran[cç]aise|avis\s+d['’]imp[oô]t|form\s+\d+|bulletin\s+de\s+paie)$/i;
+  /^(?:none|n\/a|na|tbd|yes|no|oui|non|both|neither|either|single|married|joint|head\s+of\s+household|widow|total|subtotal|montant|amount|wages|salary|salaire|currency|usd|eur|chf|gbp|cad|jpy|reference|notes?|comments?|status|type|date|year|sheet|worksheet|primary|secondary|taxpayer|spouse|dependent|employer|employee|client|french|american|english|impatriation|rental|loss|gross|net|profit|other|declarant\s*\d*|d[eé]clarant\s*\d*|contribuable|name|first\s+name|last\s+name|address|adresse|ssn|ein|itin|ptin|nir|iban|france|united\s+states|irs|direction\s+g[eé]n[eé]rale|imp[oô]ts|r[eé]publique\s+fran[cç]aise|avis\s+d['’]imp[oô]t|form\s+\d+|bulletin\s+de\s+paie)$/i;
+
+const TAX_BOX_PREFIX_RE = /^(?:[1-8][A-Z]{1,3}|155[A-Z]?|204[247]|Box\s+\d+|Line\s+\d+|N\/A\s*[-–—])\b/i;
+
+const TEMPLATE_OPTION_RE = /\((?:USD|EUR|CHF|GBP)\)|^(?:Yes|No|N\/A|Other|Both|French|American)\b/i;
+
+const TEMPLATE_QUESTION_WORDS_RE =
+  /\b(?:confirmed|saly|filing|status|dependents?|info|reference|checked?|updated?|complete|spelling|start\s+date|end\s+date|ownership|residency|amount|total|income|rental|gross|net|loss|profit|return|schedule|nombre\s+de|inclus|enfants|changement|landlord|prerempli|mentions?\s+express|canopy|finishing\s+when|years?\s+in)\b/i;
+
+const DATE_LIKE_RE =
+  /(?:\d{1,4}[/. -]\d{1,2}[/. -]\d{2,4}|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|janv|f[eé]vr|avr|juil|ao[uû]t|d[eé]c)[a-z]*\b)/i;
+
+function looksLikeCellPersonOrOrg(trimmed: string, type: PiiType): boolean {
+  if (/[?:%/]/.test(trimmed)) return false;
+  if (/\d/.test(trimmed) && type === 'PERSON') return false;
+  if (TEMPLATE_QUESTION_WORDS_RE.test(trimmed)) return false;
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (type === 'PERSON' && words.length > 4) return false;
+  if (type === 'ORG' && words.length > 6) return false;
+  return true;
+}
+
+function looksLikeCellAddress(trimmed: string): boolean {
+  if (trimmed.length < 8 || /[?<>]/.test(trimmed) || TEMPLATE_QUESTION_WORDS_RE.test(trimmed)) return false;
+  if (/^(?:nom|name)\s+de\b/i.test(trimmed)) return false;
+  if (/\b(?:form|sch|schedule|line|box|dsca|obligatoire)\b/i.test(trimmed)) return false;
+  // Require either a 5-digit postal/ZIP, or street number + street word, or "City, ST" comma structure
+  return (
+    (/\b\d{1,5}\s+[A-Za-zÀ-ÿ]/.test(trimmed) && /\b(?:st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|rue|avenue|bd|all[eé]e|impasse|chemin|place)\b/i.test(trimmed)) ||
+    /,\s*[A-Z]{2}\b/.test(trimmed) ||
+    /\b\d{5}\b/.test(trimmed)
+  );
+}
 
 const TRAILING_COLUMN_SPLIT_RE =
   /\s{3,}|\s+(?=(?:SSN|EIN|ITIN|PTIN|DOB|Date|Wages|Box\s+\d|N[°o]\s*(?:fiscal|SS|sécurité)|SIRET|SIREN|IBAN|Montant)\b)/i;
@@ -59,9 +91,38 @@ export const labelContextDetector: Detector = {
     // 1. Form widget / spreadsheet cell context matching
     if ((unit.kind === 'form' || unit.kind === 'cell') && unit.context) {
       const trimmed = text.trim();
-      if (trimmed.length >= 2 && !NON_NAME_STOPWORDS.test(trimmed) && !/^[$€]?\s*-?\d[\d,.\s]*[$€]?$/.test(trimmed)) {
+      const isCurrencyCode = /^[A-Z]{3}$/.test(trimmed);
+      const isTaxBoxHeading = TAX_BOX_PREFIX_RE.test(trimmed) || TEMPLATE_OPTION_RE.test(trimmed);
+      if (
+        trimmed.length >= 2 &&
+        !isCurrencyCode &&
+        !isTaxBoxHeading &&
+        !NON_NAME_STOPWORDS.test(trimmed) &&
+        !/^[$€]?\s*-?\d[\d,.\s]*[$€]?$/.test(trimmed)
+      ) {
         for (const rule of CONTEXT_FIELD_RULES) {
           if (rule.re.test(unit.context)) {
+            if (rule.type === 'DOB' && !DATE_LIKE_RE.test(trimmed)) continue;
+            if (unit.kind === 'cell' && (rule.type === 'PERSON' || rule.type === 'ORG')) {
+              if (!looksLikeCellPersonOrOrg(trimmed, rule.type)) continue;
+              // In spreadsheets, bare "Declarant 1" / "Taxpayer" / "Spouse" column headers mean ownership,
+              // not that every cell in the column is a name. Require an explicit name/company label in cell context.
+              if (
+                rule.type === 'PERSON' &&
+                !/(?:^|[^a-z])(?:name|nom|pr[eé]nom|beneficiary|payee|landlord)(?:$|[^a-z])/i.test(unit.context)
+              ) {
+                continue;
+              }
+            }
+            if (unit.kind === 'cell' && rule.type === 'ADDRESS') {
+              if (!looksLikeCellAddress(trimmed)) continue;
+            }
+            if (
+              ['SSN', 'EIN', 'NIR', 'FR_TAX_ID', 'ZIP', 'PHONE'].includes(rule.type) &&
+              (!/\d{4}/.test(trimmed) || /^\d+\.\d+$/.test(trimmed))
+            ) {
+              continue;
+            }
             const start = text.indexOf(trimmed);
             out.push({
               start,
@@ -73,7 +134,7 @@ export const labelContextDetector: Detector = {
             break;
           }
         }
-      } else if (trimmed.length >= 4) {
+      } else if (trimmed.length >= 4 && /\d{4}/.test(trimmed) && !/^\d+\.\d+$/.test(trimmed)) {
         // ID fields can be pure digits (SSN, ZIP, NIR, SPI)
         for (const rule of CONTEXT_FIELD_RULES) {
           if (

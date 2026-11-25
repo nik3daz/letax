@@ -178,6 +178,19 @@
           Source: <code>{originalFileName}</code> → <code>leadsheet_anon.xlsx</code> ·
           {anonResult.detections.length} PII cell span(s) scrubbed · docProps blanked
         </div>
+        {#if !anonResult.verification.passed}
+          <div style="margin-top: 0.35rem; font-size: 0.78rem; color: #fecaca;">
+            {#if anonResult.verification.structuralErrors.length > 0}
+              <div>Structural: {anonResult.verification.structuralErrors.join('; ')}</div>
+            {/if}
+            {#if anonResult.verification.leakedParts.length > 0}
+              <div>
+                Remaining matches ({anonResult.verification.leakedParts.length}):
+                {anonResult.verification.leakedParts.slice(0, 6).map((l) => `${l.part} ("${l.match}")`).join(', ')}
+              </div>
+            {/if}
+          </div>
+        {/if}
       </div>
 
       <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">

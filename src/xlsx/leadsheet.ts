@@ -90,6 +90,9 @@ export async function ingestLeadSheetXlsx(
       const colLabel = row > 1 ? (cells.get(`${col}1`)?.value.trim() ?? '') : '';
       const context = [rowLabel, colLabel].filter(Boolean).join(' | ');
 
+      if (cell.hasFormula && cell.cellType === 'n') {
+        continue;
+      }
       if (cell.cellType === 'n' && !/\b(?:ssn|itin|ein|nir|fiscal|spi|siret|siren|zip|postal|phone|routing|account)\b/i.test(context)) {
         continue;
       }
@@ -513,7 +516,12 @@ export async function verifyAnonymizedXlsx(
     if (entry.dir) continue;
     if (!/\.(?:xml|rels)$/i.test(partName)) continue;
     const xml = await entry.async('string');
-    const decoded = decodeXmlEntities(xml.replace(/\[\[[^\]]+\]\]/g, '«REDACTED»'));
+    // Strip XML tags/attributes and <f>...</f> formula expressions so OOXML schema names
+    // and cross-sheet formula references ('US Rental'!, '2044 to Sch E'!) never collide with PII checks.
+    const textContent = xml
+      .replace(/<f\b[^>]*>[\s\S]*?<\/f>/g, ' ')
+      .replace(/<[^>]+>/g, ' ');
+    const decoded = decodeXmlEntities(textContent.replace(/\[\[[^\]]+\]\]/g, '«REDACTED»'));
     for (const needle of needles) {
       const re = new RegExp(`(?<![A-Za-zÀ-ÿ0-9])${escapeRegExp(needle)}(?![A-Za-zÀ-ÿ0-9])`, 'i');
       if (re.test(decoded)) {
