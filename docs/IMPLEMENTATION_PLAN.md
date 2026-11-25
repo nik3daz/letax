@@ -8,7 +8,7 @@ See [DESIGN.md](./DESIGN.md) for the reasoning behind each choice and [PROGRESS.
 - [x] Worker infrastructure with Comlink (`src/workers/pipeline.worker.ts`, `src/workers/client.ts`) and build-time vendor bundler (`scripts/copy-vendor-assets.mjs`).
 - [x] PWA service worker (`public/sw.js`) same-origin cache + offline/CSP status indicator (`src/app/offline.ts`).
 - [ ] Playwright test: load the app, block the network, run a full pipeline, assert zero network requests *(deferred — requires Playwright Chromium browser download, skipped under no-network constraint)*.
-- [ ] `tools/fetch-fixtures`: download the IRS MeF ATS scenario PDFs, IRS blank fillable forms, FR cerfa blanks, and the CC0 fake-W-2 dataset into `fixtures/external/` *(skipped under no-network constraint; documented in PROGRESS.md)*.
+- [ ] `tools/fetch-fixtures`: download the IRS MeF ATS scenario PDFs, IRS blank fillable forms, FR cerfa blanks, and the CC0 fake-W-2 dataset into `fixtures/external/` *(IRS blank forms + 2 IRS 1040 MeF ATS scenarios downloaded into `fixtures/external/us/`; FR cerfa & Kaggle fake-W-2 still pending)*.
 - [x] In-browser synthetic generator v0 (`src/ingest/synthetic-demo.ts`, `src/xlsx/synthetic-leadsheet.ts`): synthetic US W-2, fillable US Form 1040 AcroForm, FR Avis d'imposition, and `.xlsx` lead sheet using reserved fictitious IDs.
 
 **Exit:** the app loads offline, and the synthetic demo corpus is available locally.
@@ -78,7 +78,7 @@ See [DESIGN.md](./DESIGN.md) for the reasoning behind each choice and [PROGRESS.
 
 ## M6 — OCR
 - [x] Tesseract.js local integration (`src/ocr/tesseract.ts`) with CDN URLs stripped at build time and graceful fallback when local `.traineddata.gz` files are absent.
-- [ ] Populate self-hosted `eng.traineddata.gz` + `fra.traineddata.gz` in `public/vendor/tessdata/` + multi-worker pool *(network download skipped; see PROGRESS.md)*.
+- [x] Self-hosted `eng.traineddata.gz` + `fra.traineddata.gz` downloaded into `public/vendor/tessdata/` (and copied to `dist/vendor/tessdata/` on build); multi-worker pool still pending.
 - [ ] Preprocessing for scans (grayscale, binarize, deskew).
 - [x] Native ↔ OCR reconciliation by IoU (`src/ocr/reconcile.ts`); OCR-only regions added.
 - [ ] Barcode/QR detection (zxing-wasm) → region flagged and excluded from the text.

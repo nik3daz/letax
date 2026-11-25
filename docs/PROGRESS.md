@@ -63,27 +63,17 @@ The `letax` core local-only web application has been implemented across mileston
 
 ---
 
-## 3. Skipped Network Steps (Run Later on a Public Connection)
+## 3. Network Operations Status
 
-Per the strict no-network constraint, zero external downloads were executed. When connected to a public network, you can optionally populate these local-only assets:
-
-1. **Tesseract Offline Language Data (`eng` + `fra`)** — enables full in-browser OCR on scanned images/PDFs:
-   ```bash
-   curl -L https://github.com/naptha/tessdata/raw/gh-pages/4.0.0_fast/eng.traineddata.gz \
-     -o public/vendor/tessdata/eng.traineddata.gz
-   curl -L https://github.com/naptha/tessdata/raw/gh-pages/4.0.0_fast/fra.traineddata.gz \
-     -o public/vendor/tessdata/fra.traineddata.gz
-   npm run build
-   ```
-2. **Playwright Browser Binary (for headless Chromium E2E offline test):**
-   ```bash
-   npx playwright install chromium
-   ```
-3. **External Public Benchmark Corpus (`fixtures/external/`, git-ignored):**
-   - IRS MeF ATS Form 1040 fictitious test scenarios (`irs.gov`)
-   - IRS blank fillable forms (`f1040.pdf`, `fw2.pdf`, `f1099nec.pdf`, `f1099int.pdf`)
-   - French blank Cerfa `2042` (`impots.gouv.fr`)
-   - CC0 synthetic `singhsays/fake-w2-us-tax-form-dataset`
+1. **Tesseract Offline Language Data (`eng` + `fra`) — COMPLETED:**
+   - Downloaded `eng.traineddata.gz` (1.9 MB) and `fra.traineddata.gz` (595 KB) from `naptha/tessdata` (`4.0.0_fast`, Apache-2.0) into `public/vendor/tessdata/` (git-ignored) and verified `npm run build` copies them into `dist/vendor/tessdata/` cleanly.
+2. **External Public Benchmark Corpus (`fixtures/external/`, git-ignored) — PARTIAL:**
+   - Downloaded into `fixtures/external/us/`:
+     - IRS blank fillable forms: `f1040.pdf`, `fw2.pdf`, `f1099nec.pdf`, `f1099int.pdf`
+     - IRS MeF ATS Form 1040 fictitious test scenarios: `1040-mef-ats-scenario-2-10082024.pdf`, `1040-mef-ats-scenario-4-08142024.pdf`
+   - Still pending: French blank Cerfa `2042` (`impots.gouv.fr`) and CC0 synthetic `singhsays/fake-w2-us-tax-form-dataset`.
+3. **Playwright Browser Binary (`npx playwright install chromium`) — BLOCKED ON NODE VERSION:**
+   - Local environment is running **Node.js 18.17.1**, and Playwright 1.48+ requires **Node.js 20 or higher**. Upgrade Node to 20+ before running `npx playwright install chromium` and `npm run test:e2e`.
 4. **M7 Browser ML NER Weights (Future Milestone):**
    - Int8 ONNX weights for GLiNER multi-PII / CamemBERT-NER once `transformers.js` / `onnxruntime-web` are added in M7.
 
