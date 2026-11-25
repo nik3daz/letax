@@ -389,22 +389,30 @@ Behavior differs by product and plan and changes often, so it needs testing.
   The ZIP is still offered as an option.
 
 ### 6B.6 Step 4 output verification (local post-LLM audit)
-Before a preparer signs off on `leadsheet_final.xlsx`, `letax` runs automated local checks on the LLM's returned sheet:
+Before a preparer signs off on `leadsheet_final.xlsx`, `letax` runs automated local checks on the LLM's returned sheet (powered by a zero-dependency MIT recursive formula evaluator in `src/xlsx/formula-eval.ts` — see [FORMULA_EVALUATOR.md](./FORMULA_EVALUATOR.md) — so GPLv3 engines like HyperFormula are avoided):
 1. **Number grounding:** trace every literal number and every operand inside LLM-written formulas (e.g. `=85000+43400`) back to the cited `[DOC-n]` (or any document) in `documents.md`. Unmatched numbers are flagged `"Unverified — check source"`.
-2. **Role / column swap check:** verify figures from `[[SPOUSE]]` documents aren't placed in `[[TAXPAYER]]` (`Declarant 1`) columns and vice versa.
-3. **Currency & FX sanity:** flag raw `€` values placed in `USD` cells without FX conversion (or vice versa), sign-convention anomalies, and newly introduced Excel errors (`#REF!`, `#VALUE!`, `#NAME?`).
+2. **Role / column swap check:** verify figures from `[[SPOUSE]]` documents aren't placed in `[[TAXPAYER]]` (`Declarant 1` / `"T"`) columns/rows and vice versa.
+3. **Built-in FX rate & tax-year sanity guard:** flag EUR ↔ USD cells where an LLM hardcoded an exchange rate instead of referencing the workbook's `Cheatsheet` / `Input Sheet` FX cells, flag raw `€` amounts written into `USD` columns without conversion, warn on wrong-year documents (e.g. a `2024` form mixed into a `2025` packet) or prior-year cheatsheet tab references, and scan for Excel formula errors (`#REF!`, `#VALUE!`, `#NAME?`, `#DIV/0!`).
 4. **Generalized-value & type check:** flag if a generalized age (`41`) or state (`MA`) was written into a `DOB` / full-address cell instead of `[[DOB_TAXPAYER]]` / `[[ADDRESS_TAXPAYER]]`, or if edits occurred outside `input` tabs/cells.
-5. **Coverage & `Notes` audit:** report `"X / Y expected input cells filled"` and surface items from the LLM's `Notes` sheet.
-6. **Two-model cross-check & exception review UI (§6B.7):** drop both a ChatGPT-filled and a Gemini-filled output (`.xlsx`, `.csv`, or Markdown table) to normalize, compare, and resolve disagreements in one queue.
+5. **Prior-year ("SALY") rollover & missing-document radar:** when a prior-year lead sheet or Vault manifest is loaded, compare prior-year recurring employers, payers, rental properties, PFICs, and foreign accounts (`FBAR` / `3916`) against current-year documents to flag missing client documents before export and during Step 4 review.
+6. **Coverage & `Notes` audit:** report `"X / Y expected input cells filled"` and surface items from the LLM's `Notes` sheet.
+7. **Two-model cross-check & exception review UI (§6B.7):** drop both a ChatGPT-filled and a Gemini-filled output (`.xlsx`, `.csv`, or Markdown table) to normalize, compare, and resolve disagreements in one queue.
 
 ### 6B.7 Two-model compare & exception review UI
-- **Normalized comparison:** Both outputs are normalized against the original workbook (re-identifying `[[TAGS]]` and ignoring unchanged template labels/formulas). Numbers (`128400` vs `$128,400.00`) and formulas with identical evaluated totals (`=85000+43400` vs `=43400+85000`) are reconciled cleanly.
+- **Normalized comparison:** Both outputs are normalized against the original workbook (re-identifying `[[TAGS]]` and ignoring unchanged template labels/formulas). Numbers (`128400` vs `$128,400.00`) and formulas with identical evaluated totals (`=85000+43400` vs `=43400+85000`) are reconciled cleanly via `WorkbookFormulaEvaluator` (`src/xlsx/formula-eval.ts`).
 - **Three-bucket queue (defaults to Exceptions First):**
   - **Agreed (green):** Identical values/evaluated totals → auto-selected, quick sign-off.
   - **Conflicts (red):** Differing numbers, differing formula totals, or `Declarant 1`/`2` mismatches.
   - **One-sided (amber):** Filled by one model, left blank by the other (catches silent omissions).
-- **Per-row context & resolution:** Each row displays `Sheet!Cell`, row/column label context, both models' formulas + evaluated totals, resolved `[DOC-n]` real filenames, and number-grounding status, with **Use A**, **Use B**, or inline **Edit** controls plus a side-by-side `Notes` drawer.
+- **Per-row context & resolution:** Each row displays `Sheet!Cell`, row/column label context, both models' formulas + evaluated totals, resolved `[DOC-n]` real filenames, and number-grounding/FX status, with **Use A**, **Use B**, or inline **Edit** controls plus a side-by-side `Notes` drawer.
 - **Export gate:** Download of the single merged `leadsheet_final.xlsx` enables once all red conflicts are resolved (or explicitly overridden) and locked-formula overwrites remain blocked.
+
+### 6B.8 Unified 4-step preparer UX & unified PDF + XLSX review
+Rather than splitting PDFs and spreadsheets across disconnected tabs, the primary UI follows the linear **4-Step Preparer Journey** (with standalone plain-text Q&A kept as a secondary mode):
+1. **Client & Files:** Pick Vault client + drop PDFs/scans, current `leadsheet.xlsx`, and optional prior-year SALY lead sheet in one dropzone.
+2. **Review PII & Entities:** Review detections and assign roles across *both* PDFs/images and `.xlsx` cells in a single shared session graph so role/entity edits apply everywhere at once.
+3. **Export LLM Bundle:** Preview, pass text + XML gates, and export `leadsheet_anon.xlsx` + `documents.md` + `PROMPT.md`.
+4. **Verify, Compare & Restore:** Drop single- or dual-model outputs, review grounding/FX/SALY checks and conflicts, and export `leadsheet_final.xlsx`.
 
 ---
 

@@ -158,8 +158,83 @@ export interface CellSnapshot {
   cellType: string;
 }
 
+/**
+ * Shift relative A1 cell references in an Excel formula by `(dCol, dRow)`,
+ * preserving `$` absolute anchors, string literals (`"..."`), and quoted sheet names (`'...'`).
+ */
+export function shiftFormulaReferences(formula: string, dCol: number, dRow: number): string {
+  if (dCol === 0 && dRow === 0) return formula;
+  let out = '';
+  let i = 0;
+  while (i < formula.length) {
+    const ch = formula[i];
+    if (ch === '"') {
+      let end = i + 1;
+      while (end < formula.length) {
+        if (formula[end] === '"') {
+          if (formula[end + 1] === '"') {
+            end += 2;
+            continue;
+          }
+          end++;
+          break;
+        }
+        end++;
+      }
+      out += formula.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === "'") {
+      let end = i + 1;
+      while (end < formula.length) {
+        if (formula[end] === "'") {
+          if (formula[end + 1] === "'") {
+            end += 2;
+            continue;
+          }
+          end++;
+          break;
+        }
+        end++;
+      }
+      out += formula.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    const rest = formula.slice(i);
+    const refMatch = /^(\$?)([A-Z]{1,3})(\$?)(\d+)/i.exec(rest);
+    if (refMatch) {
+      const prev = i > 0 ? formula[i - 1] : '';
+      const afterIdx = i + refMatch[0].length;
+      const next = afterIdx < formula.length ? formula[afterIdx] : '';
+      // Avoid matching inside identifiers or function names like LOG10(...)
+      if (!/[A-Z0-9_.]/i.test(prev) && next !== '(' && !/[A-Z0-9_]/i.test(next)) {
+        const [, colAbs, colStr, rowAbs, rowStr] = refMatch;
+        const nextColIdx = colAbs ? colLettersToIndex(colStr) : colLettersToIndex(colStr) + dCol;
+        const nextRow = rowAbs ? Number(rowStr) : Number(rowStr) + dRow;
+        if (nextColIdx < 0 || nextRow < 1) {
+          out += '#REF!';
+        } else {
+          out += `${colAbs}${colIndexToLetters(nextColIdx)}${rowAbs}${nextRow}`;
+        }
+        i = afterIdx;
+        continue;
+      }
+    }
+
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 export function parseWorksheetCells(sheetXml: string, sharedStrings: string[]): Map<string, CellSnapshot> {
   const map = new Map<string, CellSnapshot>();
+  const sharedMasters = new Map<string, { ref: string; formula: string }>();
+  const pendingSharedFollowers: Array<{ ref: string; si: string }> = [];
+
   const cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
   let m: RegExpExecArray | null;
   while ((m = cellRe.exec(sheetXml)) !== null) {
@@ -168,9 +243,21 @@ export function parseWorksheetCells(sheetXml: string, sharedStrings: string[]): 
     const ref = /\br=["']([A-Z]+\d+)["']/i.exec(attrs)?.[1]?.toUpperCase();
     if (!ref) continue;
     const t = /\bt=["']([^"']+)["']/.exec(attrs)?.[1] ?? 'n';
-    const fMatch = /<f(?:\s+[^>]*)?>([\s\S]*?)<\/f>/.exec(inner);
-    const hasFormula = Boolean(fMatch) || /<f\b[^>]*\/>/.test(inner);
-    const formula = fMatch ? decodeXmlEntities(fMatch[1]) : undefined;
+    const fTagMatch = /<f(\s+[^>]*)?(?:\/>|>([\s\S]*?)<\/f>)/.exec(inner);
+    const hasFormula = Boolean(fTagMatch);
+    const fAttrs = fTagMatch?.[1] ?? '';
+    const fBody = fTagMatch?.[2] !== undefined ? decodeXmlEntities(fTagMatch[2]) : undefined;
+    const isShared = /\bt=["']shared["']/.test(fAttrs);
+    const si = /\bsi=["']([^"']+)["']/.exec(fAttrs)?.[1];
+
+    let formula = fBody && fBody.length > 0 ? fBody : undefined;
+    if (isShared && si !== undefined) {
+      if (formula) {
+        sharedMasters.set(si, { ref, formula });
+      } else {
+        pendingSharedFollowers.push({ ref, si });
+      }
+    }
 
     let value = '';
     if (t === 's') {
@@ -188,5 +275,18 @@ export function parseWorksheetCells(sheetXml: string, sharedStrings: string[]): 
 
     map.set(ref, { ref, value, hasFormula, formula, cellType: t });
   }
+
+  for (const follower of pendingSharedFollowers) {
+    const master = sharedMasters.get(follower.si);
+    const targetCell = map.get(follower.ref);
+    if (master && targetCell && !targetCell.formula) {
+      const mPos = splitCellRef(master.ref);
+      const fPos = splitCellRef(follower.ref);
+      const dCol = colLettersToIndex(fPos.col) - colLettersToIndex(mPos.col);
+      const dRow = fPos.row - mPos.row;
+      targetCell.formula = shiftFormulaReferences(master.formula, dCol, dRow);
+    }
+  }
+
   return map;
 }
