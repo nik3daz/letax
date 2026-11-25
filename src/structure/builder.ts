@@ -52,7 +52,7 @@ export function extractStructuredFieldsFromAnonymizedText(anonymizedPageTexts: s
       // Split multi-column lines separated by 3+ spaces
       const segments = line.split(/\s{3,}/);
       for (const seg of segments) {
-        const kv = /^([^:]{2,70}?)\s*:\s*(.+)$/.exec(seg.trim());
+        const kv = /^([^:\[\]]{2,70}?)\s*:\s*(.+)$/.exec(seg.trim());
         if (!kv) continue;
         const rawLabel = kv[1].trim();
         const val = kv[2].trim();
@@ -102,7 +102,7 @@ export function formatPageTextAsMarkdown(pageText: string): string {
     const kvPairs: Array<{ k: string; v: string }> = [];
     let allKv = segments.length > 0;
     for (const seg of segments) {
-      const m = /^([^:]{2,65}?)\s*:\s*(.+)$/.exec(seg);
+      const m = /^([^:\[\]]{2,65}?)\s*:\s*(.+)$/.exec(seg);
       if (m) {
         kvPairs.push({ k: m[1].trim(), v: m[2].trim() });
       } else {

@@ -17,7 +17,9 @@ export function buildDefaultPromptPreamble(opts: PromptPreambleOptions): string 
     '| Entity & ID Tags | `[[TAXPAYER]]`, `[[SPOUSE]]`, `[[EMPLOYER_1]]`, `[[SSN_TAXPAYER]]`, `[[NIR_TAXPAYER]]`, `[[IBAN_BANK_1]]` | Copy **verbatim** (exact uppercase & double brackets). Same tag = same entity across all documents. Never guess real values. |',
     `| Generalized Attributes | \`[age at 31 Dec ${opts.taxYear}: 41]\`, \`[state: MA]\`, \`[département: 75]\`, \`[country: FR]\` | Use for tax eligibility rules. If an output cell asks for a DOB or full address, write the \`[[DOB_...]]\` or \`[[ADDRESS_...]]\` tag, **not** the age or state. |`,
     '| Source Citations | `[DOC-1]`, `[DOC-2]`, … | Short IDs for each source document (original filenames are omitted). Cite `[DOC-n]` + box/line for every figure used. |',
-    `| Monetary Amounts | \`$128,400.00\`, \`52 400,00 EUR\` | ${
+    `| Monetary Amounts | ${
+      opts.amountsRounded ? '`$128,400`, `52 400 EUR`' : '`$128,400.00`, `52 400,00 EUR`'
+    } | ${
       opts.amountsRounded
         ? 'Rounded to the nearest 100 for general tax analysis.'
         : 'Exact figures, filing statuses, and tax box codes as extracted from the source forms.'

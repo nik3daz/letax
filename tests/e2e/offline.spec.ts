@@ -37,11 +37,28 @@ test('M0/M5 E2E: loads offline-capable app, runs full demo pipeline, asserts zer
   await page.getByRole('button', { name: 'Demo Packet', exact: true }).click();
   await expect(page.getByText(/Loaded 3 document\(s\)/)).toBeVisible({ timeout: 30_000 });
 
-  // Switch to Export for LLM tab and verify rendered Markdown tables + Raw Markdown toggle
+  // Switch to Entities & Roles tab and verify navigation works
+  await page.getByRole('button', { name: '2. Entities & Roles', exact: true }).click();
+  await expect(page.getByText('Session Entities & Role Assignment')).toBeVisible();
+
+  // Switch to Export for LLM tab and verify rendered Markdown tables, live settings reactivity, + Raw Markdown toggle
   await page.getByRole('button', { name: '3. Export for LLM', exact: true }).click();
   await expect(page.getByText('Verification Gate PASSED')).toBeVisible();
   await expect(page.locator('.md-rendered table').first()).toBeVisible();
   await expect(page.getByText('[[TAXPAYER]]').first()).toBeVisible();
+  await expect(page.locator('.md-preview-body')).toContainText('Anonymized Tax Packet');
+
+  // Toggle export settings checkboxes and verify live reactive preview updates
+  await page.getByLabel(/Include PROMPT\.md/).click();
+  await expect(page.locator('.md-preview-body')).not.toContainText('Anonymized Tax Packet');
+  await page.getByLabel(/Include PROMPT\.md/).click();
+  await expect(page.locator('.md-preview-body')).toContainText('Anonymized Tax Packet');
+
+  await page.getByLabel(/Round amounts/).click();
+  await expect(page.locator('.md-preview-body')).toContainText('$128,400');
+  await expect(page.locator('.md-preview-body')).not.toContainText('$128,400.00');
+  await page.getByLabel(/Round amounts/).click();
+
   await page.getByRole('button', { name: 'Raw Markdown', exact: true }).click();
   await expect(page.locator('pre.md-raw')).toBeVisible();
   await page.getByRole('button', { name: 'Rendered', exact: true }).click();

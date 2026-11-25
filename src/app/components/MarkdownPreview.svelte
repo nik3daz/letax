@@ -12,15 +12,13 @@
   let {
     markdown,
     title = 'Markdown Preview',
-    defaultMode = 'rendered',
+    defaultMode,
     highlightTags = true,
     emptyText = 'Nothing to preview yet.',
   }: Props = $props();
 
-  let mode = $state<'rendered' | 'raw'>('rendered');
-  $effect(() => {
-    mode = defaultMode;
-  });
+  let userMode = $state<'rendered' | 'raw' | null>(null);
+  const mode = $derived(userMode ?? defaultMode ?? 'rendered');
 
   const renderedHtml = $derived(renderMarkdownPreviewHtml(markdown, highlightTags));
   const rawHtml = $derived(renderRawMarkdownHighlightedHtml(markdown, highlightTags));
@@ -33,14 +31,14 @@
       <button
         type="button"
         class:active={mode === 'rendered'}
-        onclick={() => (mode = 'rendered')}
+        onclick={() => (userMode = 'rendered')}
       >
         Rendered
       </button>
       <button
         type="button"
         class:active={mode === 'raw'}
-        onclick={() => (mode = 'raw')}
+        onclick={() => (userMode = 'raw')}
       >
         Raw Markdown
       </button>

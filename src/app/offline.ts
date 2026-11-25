@@ -39,6 +39,33 @@ export async function registerOfflineServiceWorker(): Promise<boolean> {
   if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
     return false;
   }
+
+  // Never run the offline cache worker against Vite's unbundled dev server (`npm run dev`),
+  // and self-heal any previously registered dev-origin service worker + caches automatically.
+  if (import.meta.env.DEV) {
+    try {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      if (hadController && typeof sessionStorage !== 'undefined') {
+        const reloadKey = 'letax_dev_sw_purged';
+        if (!sessionStorage.getItem(reloadKey)) {
+          sessionStorage.setItem(reloadKey, '1');
+          window.location.reload();
+        }
+      } else if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem('letax_dev_sw_purged');
+      }
+    } catch {
+      // Ignore cleanup errors in restricted browser contexts
+    }
+    return false;
+  }
+
   try {
     const reg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
     return Boolean(reg);
