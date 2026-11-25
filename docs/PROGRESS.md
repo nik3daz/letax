@@ -74,8 +74,9 @@ The `letax` core local-only web application has been implemented across mileston
      - CC0 synthetic W-2 test split from Hugging Face (`singhsays/fake-w2-us-tax-form-dataset`): `fake-w2-test.parquet` (15 MB)
    - Downloaded into `fixtures/external/fr/`:
      - Official French Cerfa `2042` blank PDFs from `impots.gouv.fr`: `cerfa_2042_2025.pdf` (878 KB), `cerfa_2042_2026.pdf` (720 KB)
-3. **Playwright Browser Binary (`npx playwright install chromium`) — BLOCKED ON NODE VERSION:**
-   - Local environment is running **Node.js 18.17.1**, and Playwright 1.48+ requires **Node.js 20 or higher**. Upgrade Node to 20+ before running `npx playwright install chromium` and `npm run test:e2e`.
+3. **Playwright Browser Binary & Offline E2E Test — CONFIGURED (SANDBOX BLOCKED IN AGENT):**
+   - `playwright.config.ts` and `tests/e2e/offline.spec.ts` are added, and `chromium-1255` + `chromium_headless_shell-1255` are installed in `~/Library/Caches/ms-playwright/`.
+   - **Note:** Launching Chromium inside the agent's macOS seatbelt sandbox is killed with `SIGKILL`. Run `npm run test:e2e` directly in your terminal (with Node `>=20`, e.g. `nvm use 26`) to execute the headless E2E check.
 4. **M7 Browser ML NER Weights (Future Milestone):**
    - Int8 ONNX weights for GLiNER multi-PII / CamemBERT-NER once `transformers.js` / `onnxruntime-web` are added in M7.
 
