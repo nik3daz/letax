@@ -99,10 +99,10 @@ const CONTEXTUAL_SEQUENCE_RULES: ContextualTriggerRule[] = [
     type: 'ORG',
     score: 0.84,
   },
-  // Organization legal-entity suffixes ("Acme Switzerland GmbH", "UBS Switzerland AG", "Horizon Bio SAS")
+  // Organization legal-entity suffixes ("Acme Switzerland GmbH", "Morgan Stanley Capital Management, LLC.", "Horizon Bio SAS")
   // Strictly single-space (` `) separated so prior table columns ("Mercer Daniel   ", "Payroll ACH   ") are never absorbed!
   {
-    re: /\b([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ0-9&'’-]{1,24}(?: [A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ0-9&][A-Za-zÀ-ÿ0-9&.'’-]{1,24}){0,3} (?:Inc\.?|LLC|LLP|Corp\.?|Corporation|Ltd\.?|PLC|SASU?|SARL|EURL|SA|SCI|SCP|SELARL|GmbH|BV|AG))\b/g,
+    re: /\b([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ0-9&'’-]{1,24}(?: [A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ0-9&][A-Za-zÀ-ÿ0-9&.'’-]{1,24}){0,4},? (?:Inc\.?|LLC\.?|LLP\.?|Corp\.?|Corporation|Ltd\.?|PLC|SASU?|SARL|EURL|SA|SCI|SCP|SELARL|GmbH|BV|AG))\b/g,
     type: 'ORG',
     score: 0.87,
   },
@@ -135,8 +135,12 @@ export function runWindowedContextualNer(text: string): Match[] {
         const ctxEnd = Math.min(win.text.length, m.index + m[0].length + 100);
         const nearby = win.text.slice(ctxStart, ctxEnd);
         if (rule.type === 'ORG' && LEGAL_BOILERPLATE_SECTION_RE.test(nearby)) continue;
-        // Skip traded stock/ETF security descriptions in Financial Instrument tables ("ALPHABET INC-CL C")
-        if (rule.type === 'ORG' && /^[A-Z0-9 &.-]+$/.test(captured) && /\b(?:Financial Instrument|NASDAQ|ARCA|NYSE|ETF|COMMON)\b/.test(nearby)) {
+        // Skip traded stock/ETF security descriptions in Financial Instrument & Form 1099-B tables ("ALPHABET INC-CL C", "AMAZON COM INC")
+        if (
+          rule.type === 'ORG' &&
+          /^[A-Z0-9 &.-]+$/.test(captured) &&
+          /\b(?:Financial Instrument|NASDAQ|ARCA|NYSE|ETF|COMMON|CUSIP|Noncovered Securities|Description of property)\b/.test(nearby)
+        ) {
           continue;
         }
 

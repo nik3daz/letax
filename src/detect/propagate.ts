@@ -24,8 +24,8 @@ export function generateVariants(value: string, type: PiiType): string[] {
   const variants = new Set<string>([trimmed]);
 
   if (type === 'PERSON') {
-    // Strip leading civilities if included
-    const bare = trimmed.replace(/^(?:M\.|Mme\.?|Mlle\.?|Mr\.|Mrs\.|Ms\.)\s+/i, '').trim();
+    // Strip leading civilities if included (including French dotless "M DUPONT JEAN")
+    const bare = trimmed.replace(/^(?:M\.?|Mme\.?|Mlle\.?|Mr\.|Mrs\.|Ms\.)\s+/i, '').trim();
     if (bare.length >= 3) variants.add(bare);
     const parts = bare.split(/[\s,]+/).filter((p) => p.length >= 2);
     if (parts.length >= 2) {
@@ -34,6 +34,11 @@ export function generateVariants(value: string, type: PiiType): string[] {
       variants.add(`${last} ${first}`);
       variants.add(`${last}, ${first}`);
       variants.add(`${first[0]}. ${last}`);
+      if (parts.length >= 3) {
+        // Handle "LAST FIRST MIDDLE" <-> "FIRST LAST" (common on French payslips)
+        variants.add(`${parts[1]} ${parts[0]}`);
+        variants.add(`${parts[0]} ${parts[1]}`);
+      }
       // Individual surname/given-name tokens >= 4 chars (excluding stopwords)
       for (const p of parts) {
         if (p.length >= 4 && !PROPAGATION_STOPWORDS.has(p.toLowerCase())) {
@@ -128,6 +133,8 @@ export function buildPropagationMatches(
   for (const unit of units) {
     const matches = existingByUnit.get(unit.id) ?? [];
     for (const m of matches) {
+      // Never propagate bare 5-digit ZIP/postal codes across a document — they collide with income/RFR amounts!
+      if (m.type === 'ZIP') continue;
       if (m.score >= 0.84 || (m.type === 'PERSON' && m.score >= 0.78)) {
         registerSeed(unit.text.slice(m.start, m.end), m.type, 'propagate');
       }

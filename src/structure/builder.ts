@@ -37,6 +37,9 @@ export function classifyTaxDocument(ingested: IngestedDocument): string {
     return 'Brokerage Activity Statement';
   }
   if (/\bRelev[eé]\s+d['’]identit[eé]\s+bancaire\b|\bRIB\b/i.test(sample)) return 'FR RIB';
+  if (/\bRelev[eé]\s+(?:de\s+compte|LIVRET)\b|\bAncien\s+solde\b|\bNouveau\s+solde\b/i.test(sample)) {
+    return 'Bank Statement';
+  }
   return ingested.meta.kind === 'image' ? 'Scanned Tax Document' : 'Tax Document';
 }
 

@@ -100,9 +100,13 @@ function cy(r: Rect) {
 }
 
 function sameLine(line: RawWord[], w: RawWord): boolean {
-  const ref = line[line.length - 1].bbox;
+  const ref = line[0].bbox;
+  const minH = Math.min(ref.h, w.bbox.h);
+  const maxH = Math.max(ref.h, w.bbox.h);
+  // Prevent tall non-text glyphs (e.g. 2D-DOC barcode font blocks) from merging multiple adjacent text lines
+  if (maxH > minH * 2.5) return false;
   const overlap = Math.min(ref.y + ref.h, w.bbox.y + w.bbox.h) - Math.max(ref.y, w.bbox.y);
-  return overlap > Math.min(ref.h, w.bbox.h) * 0.5;
+  return overlap > minH * 0.5 && Math.abs(cy(ref) - cy(w.bbox)) <= maxH * 0.65;
 }
 
 export function union(a: Rect, b: Rect): Rect {

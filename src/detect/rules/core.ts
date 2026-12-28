@@ -13,7 +13,7 @@ const IBAN_COUNTRY_LEN: Record<string, number> = {
 };
 
 const BOILERPLATE_LEGAL_RE =
-  /\b(?:available\s+on\s+our\s+website|help\s+desk\s+at|customer\s+service\s+team|contact\s+ibuk|authorised\s+and\s+regulated\s+by|personal\s+inspection\s+at)\b/i;
+  /\b(?:available\s+on\s+our\s+website|help\s+desk\s+at|customer\s+service\s+team|contact\s+ibuk|authorised\s+and\s+regulated\s+by|personal\s+inspection\s+at|document\s+library\s+on|questions\s+call|appelez\s+le|impots\.gouv\.fr|service-public\.fr|garantiedesdepots\.fr|orias\.fr|irs\.gov|immatricul[eé]e?\s+au\s+rcs|soci[eé]t[eé]\s+anonyme\s+au\s+capital|autorit[eé]\s+de\s+contr[oô]le\s+prudentiel|acpr|orias)\b/i;
 
 export const emailUrlIpDetector: Detector = {
   name: 'core:email-url-ip',
@@ -62,6 +62,7 @@ export const ibanBicCardDetector: Detector = {
       let pos = m.index;
       let alnumCount = 0;
       let rawChars = '';
+      let lineWraps = 0;
       while (pos < text.length && alnumCount < expectedLen) {
         const ch = text[pos];
         if (/[A-Za-z0-9|]/.test(ch)) {
@@ -72,6 +73,13 @@ export const ibanBicCardDetector: Detector = {
           // Stop on multi-column table separation (2+ spaces)
           if (ch === ' ' && text[pos + 1] === ' ') break;
           pos++;
+        } else if ((ch === '\n' || ch === '\r') && alnumCount >= 8 && lineWraps === 0) {
+          // Allow single line-wrapped IBAN (common in French payslip virement boxes)
+          lineWraps++;
+          pos++;
+          while (pos < text.length && (text[pos] === '\n' || text[pos] === '\r' || text[pos] === ' ' || text[pos] === '\t')) {
+            pos++;
+          }
         } else {
           break;
         }
@@ -86,7 +94,21 @@ export const ibanBicCardDetector: Detector = {
       }
     }
 
-    // 1b. Masked IBAN / Bank Account (e.g. "XXXXXXXX9K7P", "****1234", "XXXXXX7890")
+    // 1b. Masked IBAN / Bank Account:
+    //     - Spaced/grouped masked IBAN ("FR76 1009 6000 500X XXXX XXX4 321")
+    //     - Contiguous masked account ("XXXXXXXX9K7P", "****1234", "XXXXXX7890")
+    const maskedSpacedIbanRe = /\b([A-Z]{2}\d{2}(?:[ -]?[0-9X*•]{3,5}){3,7})\b/g;
+    while ((m = maskedSpacedIbanRe.exec(text)) !== null) {
+      const val = m[1];
+      const cc = val.slice(0, 2);
+      if (!IBAN_COUNTRY_LEN[cc]) continue;
+      const maskCount = (val.match(/[X*•]/g) ?? []).length;
+      const digitCount = (val.match(/\d/g) ?? []).length;
+      if (maskCount >= 3 && digitCount >= 4) {
+        out.push({ start: m.index, end: m.index + val.length, type: 'IBAN', score: 0.98, detector: this.name });
+      }
+    }
+
     const maskedAcctRe = /(?<![A-Za-z0-9])([Xx*•]{4,}[A-Z0-9]{2,10})\b/g;
     while ((m = maskedAcctRe.exec(text)) !== null) {
       const val = m[1];
@@ -103,7 +125,7 @@ export const ibanBicCardDetector: Detector = {
     }
 
     // 2. BIC / SWIFT (require nearby BIC/SWIFT/IBAN/RIB/Bank context)
-    const bicContextRe = /\b(?:bic|swift|iban|rib|code\s+banque|bank\s+identifier)\b/i;
+    const bicContextRe = /\b(?:bic|swift|iban|rib|code\s+banque|identifiant\s+de\s+la\s+banque|bank\s+identifier)\b/i;
     const bicRe = /\b[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?\b/g;
     while ((m = bicRe.exec(text)) !== null) {
       const cc = m[0].slice(4, 6);
@@ -181,11 +203,15 @@ export const phoneDetector: Detector = {
         if (/^\d+\.\d+$/.test(trimmed)) continue;
         if (/\b(?:19|20)\d{2}-\d{2}-\d{2}\b/.test(raw)) continue;
 
-        // 4. Skip currency symbols, SSN/EIN shapes, and legal-note helpdesk disclaimers
+        // 4. Skip currency symbols, SSN/EIN shapes, account numbers ("Compte 12345678 90"), and legal/helpline disclaimers
         const around = text.slice(Math.max(0, start - 90), Math.min(text.length, end + 30));
+        const beforeShort = text.slice(Math.max(0, start - 24), start);
         if (/[$€]/.test(text.slice(Math.max(0, start - 4), Math.min(text.length, end + 4)))) continue;
         if (/^\d{3}-\d{2}-\d{4}$/.test(trimmed) || /^\d{2}-\d{7}$/.test(trimmed)) continue;
+        if (/\b(?:compte|account|acct|contrat|police|mandat|fip|avis|rcs|siren|siret|num[eé]ro)\s*(?:n[°o])?\s*:?\s*$/i.test(beforeShort)) continue;
         if (BOILERPLATE_LEGAL_RE.test(around)) continue;
+        // Skip public toll-free tax/institution numbers (FR 080x, US 1-800/877/888)
+        if (/^(?:080\d|1[- ]?8(?:00|77|88|66|55|44|33))\b/.test(trimmed)) continue;
 
         // 5. Bare contiguous integer strings (e.g. 9-digit security Conids "238760476") require an explicit phone label
         const nearPhoneLabel = hasNearbyKeyword(unit, start, end, PHONE_LABEL_RE, 48, 16);
@@ -279,11 +305,12 @@ export const intlAddressAndIdDetector: Detector = {
       out.push({ start: m.index, end: m.index + m[0].length, type: 'ADDRESS', score: 0.92, detector: this.name });
     }
 
-    // 3. Labeled Employee / Personnel / Staff / Matricule ID ("Employee ID: 847466", "Matricule : 88412")
+    // 3. Labeled Employee / Personnel / Staff / Matricule / N° de salarié ID
+    //    ("Employee ID: 847466", "Matricule : 88412", "NO DE SALARIE : 00084219 EK00091234")
     const empIdRe =
-      /\b(?:employee[ \t]*(?:id|no\.?|number|#)|personnel[ \t]*(?:id|no\.?|number)|staff[ \t]*id|matricule)[ \t]*(?::[ \t]*|[ \t]{2,})([A-Z0-9-]{4,16})\b/gi;
+      /\b(?:employee[ \t]*(?:id|no\.?|number|#)|personnel[ \t]*(?:id|no\.?|number)|staff[ \t]*id|matricule|n[°o][ \t]+(?:de[ \t]+)?salari[eé])[ \t]*(?::[ \t]*|[ \t]{2,})([A-Z0-9-]{4,16}(?: [A-Z0-9-]{4,16})?)\b/gi;
     while ((m = empIdRe.exec(text)) !== null) {
-      const val = m[1];
+      const val = m[1].trim();
       if (!/\d/.test(val)) continue;
       const valStart = m.index + m[0].lastIndexOf(val);
       out.push({ start: valStart, end: valStart + val.length, type: 'ID_OTHER', score: 0.94, detector: this.name });

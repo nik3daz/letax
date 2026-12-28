@@ -20,7 +20,7 @@ const SINGLETON_ROLES = new Set<Role>(['TAXPAYER', 'SPOUSE', 'PREPARER']);
 export function canonicalEntityValueKey(text: string, type: PiiType): string {
   const trimmed = text.trim();
   if (type === 'PERSON') {
-    const bare = trimmed.replace(/^(?:M\.|Mme\.?|Mlle\.?|Mr\.|Mrs\.|Ms\.|Monsieur|Madame)\s+/i, '');
+    const bare = trimmed.replace(/^(?:M\.?|Mme\.?|Mlle\.?|Mr\.|Mrs\.|Ms\.|Monsieur|Madame)\s+/i, '');
     const tokens = bare
       .toLowerCase()
       .split(/[\s,]+/)
@@ -185,10 +185,22 @@ export function buildEntitiesFromDetections(
     const vaultHit = existingVaultTagMap?.get(`${det.type}:${key}`);
 
     let group = personOrgGroups.find((g) => g.primaryType === det.type && g.key === key);
-    if (!group && det.type === 'PERSON' && !key.includes('|')) {
-      // Single surname like "Picard" -> attach to unambiguous full-name group containing token "picard"
-      const candidates = personOrgGroups.filter((g) => g.primaryType === 'PERSON' && g.tokens.has(key));
-      if (candidates.length === 1) group = candidates[0];
+    if (!group && det.type === 'PERSON') {
+      const detToks = key.split('|').filter(Boolean);
+      if (detToks.length === 1) {
+        // Single surname like "Picard" -> attach to unambiguous full-name group containing token "picard"
+        const candidates = personOrgGroups.filter((g) => g.primaryType === 'PERSON' && g.tokens.has(detToks[0]));
+        if (candidates.length === 1) group = candidates[0];
+      } else if (detToks.length >= 2) {
+        // Unambiguous subset/superset multi-token match ("FIRST LAST" <-> "LAST FIRST MIDDLE")
+        const candidates = personOrgGroups.filter(
+          (g) =>
+            g.primaryType === 'PERSON' &&
+            g.tokens.size >= 2 &&
+            (detToks.every((t) => g.tokens.has(t)) || [...g.tokens].every((t) => detToks.includes(t))),
+        );
+        if (candidates.length === 1) group = candidates[0];
+      }
     }
 
     if (!group) {

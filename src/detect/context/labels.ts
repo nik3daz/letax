@@ -8,11 +8,13 @@ interface LabelRule {
 
 const INLINE_LABEL_RULES: LabelRule[] = [
   {
-    re: /(?:employer'?s?[ \t]+name|payer'?s?[ \t]+name|lender'?s?[ \t]+name|company[ \t]+name|bank[ \t]+name|nom[ \t]+de[ \t]+l['’]employeur|employeur|raison[ \t]+sociale|[eé]tablissement[ \t]+payeur|organisme)(?:[ \t]*:[ \t]*|[ \t]{3,})([^\n;|]{2,64})/gi,
+    // Multi-word ORG labels allow colon OR 3-space table columns; bare "employeur" / "organisme" require explicit colon
+    // so payroll table headers ("EMPLOYEUR   INFORMATIONS JOURNALIERES") and rows ("DUES PAR L'EMPLOYEUR   24701") never false-fire!
+    re: /(?:(?:employer'?s?[ \t]+name|payer'?s?[ \t]+name|lender'?s?[ \t]+name|company[ \t]+name|bank[ \t]+name|nom[ \t]+de[ \t]+l['’]employeur|raison[ \t]+sociale|[eé]tablissement[ \t]+payeur)(?:[ \t]*:[ \t]*|[ \t]{3,})|\b(?:employeur|organisme)[ \t]*:[ \t]*)([^\n;|]{2,64})/gi,
     type: 'ORG',
   },
   {
-    re: /(?:employee(?:'?s?[ \t]+name)?|taxpayer(?:'?s?[ \t]+name)?|your[ \t]+first[ \t]+name(?:[ \t]+and[ \t]+middle[ \t]+initial)?|last[ \t]+name|spouse(?:'?s?[ \t]+name)?|dependent(?:'?s?[ \t]+name)?|recipient(?:'?s?[ \t]+name)?|preparer(?:'?s?[ \t]+name)?|nom[ \t]+de[ \t]+naissance|nom[ \t]+d['’]usage|nom[ \t]+et[ \t]+pr[eé]nom(?:s)?|pr[eé]nom(?:s)?|nom[ \t]+du[ \t]+salari[eé]|d[eé]clarant[ \t]*[12]|contribuable|titulaire(?:[ \t]+du[ \t]+compte)?|(?<!(?:employer'?s?|payer'?s?|lender'?s?|company|bank|form|account|customer|security|file)[ \t]+)(?:\bnom|\bname))(?:[ \t]*:[ \t]*|[ \t]{3,})([^\n;|]{2,60})/gi,
+    re: /(?:employee(?:'?s?[ \t]+name)?|taxpayer(?:'?s?[ \t]+name)?|your[ \t]+first[ \t]+name(?:[ \t]+and[ \t]+middle[ \t]+initial)?|last[ \t]+name|spouse(?:'?s?[ \t]+name)?|dependent(?:'?s?[ \t]+name)?|recipient(?:'?s?[ \t]+name)?|preparer(?:'?s?[ \t]+name)?|nom[ \t]+de[ \t]+naissance|nom[ \t]+d['’]usage|nom[ \t]+et[ \t]+pr[eé]nom(?:s)?|pr[eé]nom(?:s)?|nom[ \t]+du[ \t]+salari[eé]|d[eé]clarant[ \t]*[12]|contribuable|titulaire(?:\(s\)|s)?(?:[ \t]+du[ \t]+compte)?|(?<!(?:employer'?s?|payer'?s?|lender'?s?|company|bank|form|account|customer|security|file|state|country|plan|street|city)[ \t]+)(?:\bnom|\bname))(?:[ \t]*:[ \t]*|[ \t]{3,})([^\n;|]{2,60})/gi,
     type: 'PERSON',
   },
   {
@@ -168,13 +170,14 @@ export const labelContextDetector: Detector = {
       }
     }
 
-    // 3. Civility + Person Name ("M. Jean Dupont", "Mme Claire Martin", "M OU MME DUPONT JEAN", "Mr. John Smith")
+    // 3. Civility + Person Name ("M. Jean Dupont", "Mme Claire Martin", "M OU MME DUPONT JEAN", "M DUPONT JEAN", "Mr. John Smith")
+    //    Strictly single-space (` `) separated so newlines & table columns are never bridged.
     const civilityRe =
-      /\b(?:M\.\s+ou\s+Mme|M\s+OU\s+MME|Monsieur\s+ou\s+Madame|M\.|Mme\.?|Mlle\.?|Monsieur|Madame|Mr\.|Mrs\.|Ms\.)\s+([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]+(?:\s+[A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]+){1,3})\b/g;
+      /\b(?:M\.? ou Mme|M OU MME|Monsieur ou Madame|M\.|Mme\.?|Mlle\.?|Monsieur|Madame|Mr\.|Mrs\.|Ms\.|M) ([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]{1,24}(?: [A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]{1,24}){1,3})\b/g;
     let cm: RegExpExecArray | null;
     while ((cm = civilityRe.exec(text)) !== null) {
       const namePart = cleanCapturedValue(cm[1]);
-      if (namePart.length < 3 || NON_NAME_STOPWORDS.test(namePart)) continue;
+      if (namePart.length < 3 || /\d/.test(namePart) || NON_NAME_STOPWORDS.test(namePart)) continue;
       const nameStart = cm.index + cm[0].indexOf(namePart);
       out.push({
         start: nameStart,
@@ -185,7 +188,8 @@ export const labelContextDetector: Detector = {
       });
     }
 
-    // 4. Letter window address-block heuristic (page 0 recipient block above a street address line)
+    // 4. Letter window address-block heuristic (recipient/company block above a street address line,
+    //    handling intervening care-of / building lines like "CHEZ MARTIN", "NA BAT NA", "APT 4B" and multi-column headers!)
     if (unit.kind === 'page' && (unit.page ?? 0) === 0) {
       const lines = text.split('\n');
       let offset = 0;
@@ -196,32 +200,73 @@ export const labelContextDetector: Detector = {
       }
 
       const streetLineRe =
-        /^\s*\d{1,5}(?:\s*(?:bis|ter))?\s+(?:[A-Za-z0-9.'-]+\s+){0,3}(?:rue|avenue|av\.|boulevard|bd|all[eé]e|impasse|chemin|route|place|street|st\.?|ave\.?|road|rd\.?|blvd\.?|drive|dr\.?|lane|ln\.?)\b/i;
+        /(?:^|[ \t]{3,})\d{1,5}[A-Z]?(?: (?:bis|ter))? (?:[A-Za-z0-9.'-]+ ){0,3}(?:rue|avenue|av\.|boulevard|bd\.?|all[eé]e|impasse|chemin|route|place|street|st\.?|ave\.?|road|rd\.?|blvd\.?|drive|dr\.?|lane|ln\.?)\b/i;
+      const buildingLineRe = /^(?:(?:na|n\/a)\s+)?(?:bat\.?|b[aâ]timent|apt\.?|appartement|esc\.?|escalier|etage|[eé]tage|porte|imm\.?|immeuble|r[eé]s\.?|r[eé]sidence)\b/i;
+      const careOfLineRe = /^(?:chez|c\/o)[ \t]+([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’ .-]{1,36})$/i;
+      const headerBoilerplateRe =
+        /\b(?:form|internal\s+revenue|department|treasury|direction|imp[oô]ts|r[eé]publique|centre\s+des\s+finances|sip\s+|said\s+|avis|w-2|1040|1099|bulletin\s+de\s+paie|convention|collective|p[eé]riode|date\s+de|no\s+de|siret|ape|votre\s+agence|banque\s+en\s+ligne|t[eé]l[eé]phone|relev[eé])\b/i;
 
-      for (let i = 1; i < Math.min(lineSpans.length, 18); i++) {
+      const looksLikeRecipientName = (cand: string): boolean => {
+        if (cand.length < 4 || cand.length > 48) return false;
+        if (/\d|:|\//.test(cand)) return false;
+        if (NON_NAME_STOPWORDS.test(cand) || buildingLineRe.test(cand) || headerBoilerplateRe.test(cand)) return false;
+        const words = cand.split(' ').filter(Boolean);
+        if (words.length < 2 || words.length > 4) return false;
+        return words.every((w) => /^[A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]{1,24}$/.test(w));
+      };
+
+      for (let i = 1; i < Math.min(lineSpans.length, 22); i++) {
         if (!streetLineRe.test(lineSpans[i].lineText)) continue;
-        const prev = lineSpans[i - 1];
-        const candidate = prev.lineText.trim();
-        if (
-          candidate.length >= 4 &&
-          candidate.length <= 48 &&
-          !/\d/.test(candidate) &&
-          !candidate.includes(':') &&
-          !NON_NAME_STOPWORDS.test(candidate) &&
-          !/\b(?:form|internal\s+revenue|department|treasury|direction|imp[oô]ts|r[eé]publique|centre\s+des\s+finances|avis|w-2|1040|1099)\b/i.test(
-            candidate,
-          ) &&
-          /^[A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’ .-]+$/.test(candidate) &&
-          candidate.includes(' ')
-        ) {
-          const trimStart = prev.start + prev.lineText.indexOf(candidate);
-          out.push({
-            start: trimStart,
-            end: trimStart + candidate.length,
-            type: 'PERSON',
-            score: 0.85,
-            detector: 'context:address-window',
-          });
+
+        // Walk up to 2 lines above the street line if an intervening line is building/apt/care-of ("NA BAT NA", "CHEZ ...")
+        for (let up = 1; up <= 2 && i - up >= 0; up++) {
+          const prev = lineSpans[i - up];
+          const segments = prev.lineText.split(/[ \t]{3,}/);
+          let foundBuildingOrCareOf = false;
+          let foundPerson = false;
+
+          let searchPos = 0;
+          for (const rawSeg of segments) {
+            const seg = rawSeg.trim();
+            const segIdx = prev.lineText.indexOf(seg, searchPos);
+            if (segIdx >= 0) searchPos = segIdx + seg.length;
+            if (!seg || segIdx < 0) continue;
+
+            if (buildingLineRe.test(seg)) {
+              foundBuildingOrCareOf = true;
+              continue;
+            }
+            const coMatch = careOfLineRe.exec(seg);
+            if (coMatch) {
+              foundBuildingOrCareOf = true;
+              out.push({
+                start: prev.start + segIdx,
+                end: prev.start + segIdx + seg.length,
+                type: 'ADDRESS',
+                score: 0.88,
+                detector: 'context:address-window',
+              });
+              continue;
+            }
+            if (looksLikeRecipientName(seg)) {
+              // Check if it looks like a company name directly above an employer street address (e.g. "ACME FRANCE")
+              const isEmployerBox =
+                /\b(?:france|gmbh|sas|sarl|llc|inc|ltd|corp|sa|ag|uk|usa)\b/i.test(seg) &&
+                /\b(?:bulletin\s+de\s+paie|no\s+de\s+salari[eé]|siret)\b/i.test(text.slice(0, 400));
+              out.push({
+                start: prev.start + segIdx,
+                end: prev.start + segIdx + seg.length,
+                type: isEmployerBox ? 'ORG' : 'PERSON',
+                score: 0.86,
+                detector: 'context:address-window',
+              });
+              foundPerson = true;
+            }
+          }
+
+          // Also keep walking up 1 more line if line i-1 was purely a right-column date/label line (e.g. "PERIODE D'EMPLOI DU : ...")
+          const isInterveningMetaLine = up === 1 && !foundPerson && prev.lineText.includes(':');
+          if (foundPerson || (!foundBuildingOrCareOf && !isInterveningMetaLine)) break;
         }
       }
     }

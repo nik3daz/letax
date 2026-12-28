@@ -190,8 +190,8 @@ export const usAddressZipDetector: Detector = {
       out.push({ start: m.index, end: m.index + m[0].length, type: 'ADDRESS', score: 0.92, detector: this.name });
     }
 
-    // 2. City, ST ZIP(+4) line (e.g. "Cambridge, MA 02138-1234")
-    const cityStateZipRe = /\b([A-Z][A-Za-z .'-]{1,28}),\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)\b/g;
+    // 2. City, ST ZIP(+4) OR "NEW YORK NY 10004" (no comma before state code)
+    const cityStateZipRe = /\b([A-Z][A-Za-z.'-]+(?: [A-Za-z.'-]+){0,2})(?:,[ \t]*| )([A-Z]{2})[ \t]+(\d{5}(?:-\d{4})?)\b/g;
     while ((m = cityStateZipRe.exec(text)) !== null) {
       if (!US_STATE_CODES.has(m[2])) continue;
       out.push({ start: m.index, end: m.index + m[0].length, type: 'ADDRESS', score: 0.91, detector: this.name });
