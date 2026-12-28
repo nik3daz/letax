@@ -75,6 +75,7 @@ class LetaxSessionState {
   salyReport = $state<SalyComparisonReport | null>(null);
 
   busy = $state<boolean>(false);
+  ingestProgress = $state<{ current: number; total: number; fileName: string; stage: string } | null>(null);
   statusMessage = $state<string>('Select a client or drop PDFs, scans, and your .xlsx lead sheet to begin.');
   warnings = $state<string[]>([]);
 
@@ -240,13 +241,30 @@ class LetaxSessionState {
     }
   }
 
+  private async yieldPaint(): Promise<void> {
+    if (typeof requestAnimationFrame === 'function') {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    }
+  }
+
   async ingestFiles(files: Array<{ fileName: string; bytes: Uint8Array; password?: string }>): Promise<void> {
+    if (files.length === 0) return;
     this.busy = true;
+    const total = files.length;
     const newBarcodeDets: ManualBoxDetection[] = [];
     try {
-      for (const f of files) {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
         const lower = f.fileName.toLowerCase();
         const sourceCount = this.docs.filter((d) => d.ingested.meta.kind !== 'xlsx').length + 1;
+        const stage = lower.endsWith('.pdf')
+          ? 'Extracting PDF text & layout'
+          : /\.(?:png|jpe?g|webp)$/i.test(lower)
+            ? 'Running local OCR on scan'
+            : 'Parsing .xlsx workbook';
+        this.ingestProgress = { current: i + 1, total, fileName: f.fileName, stage };
+        this.statusMessage = `Processing (${i + 1}/${total}): ${f.fileName} — ${stage}…`;
+        await this.yieldPaint();
 
         if (lower.endsWith('.pdf')) {
           try {
@@ -304,6 +322,15 @@ class LetaxSessionState {
         this.selectedPage = 0;
       }
 
+      this.ingestProgress = {
+        current: total,
+        total,
+        fileName: `${this.docs.length} file(s)`,
+        stage: 'Detecting PII & grouping cross-document entities',
+      };
+      this.statusMessage = `Scanning ${this.docs.length} document(s) for PII & entities…`;
+      await this.yieldPaint();
+
       this.recomputeDetectionsAndEntities();
       const vStatus = await defaultVault.getStatus().catch(() => ({ unlocked: false }));
       if (vStatus.unlocked) {
@@ -315,6 +342,7 @@ class LetaxSessionState {
     } catch (err) {
       this.statusMessage = `Ingest error: ${err instanceof Error ? err.message : String(err)}`;
     } finally {
+      this.ingestProgress = null;
       this.busy = false;
     }
   }

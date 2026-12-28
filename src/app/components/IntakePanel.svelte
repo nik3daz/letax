@@ -52,10 +52,16 @@
 
   async function handlePacketUpload(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    session.busy = true;
+    session.ingestProgress = { current: 0, total: files.length, fileName: files[0].name, stage: 'Reading local file(s)' };
     const batch: Array<{ fileName: string; bytes: Uint8Array }> = [];
-    for (const f of Array.from(fileList)) {
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      session.ingestProgress = { current: i + 1, total: files.length, fileName: f.name, stage: 'Reading bytes locally' };
       batch.push({ fileName: f.name, bytes: new Uint8Array(await f.arrayBuffer()) });
     }
+    if (packetInputEl) packetInputEl.value = '';
     await session.ingestFiles(batch);
   }
 
@@ -182,13 +188,13 @@
         100% local in-memory processing. Source PDFs/scans receive citable <code>[DOC-1]</code>, <code>[DOC-2]</code> IDs and your <code>.xlsx</code> lead sheet shares the exact same entity tags.
       </span>
       <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.25rem;">
-        <button type="button" class="primary" onclick={() => packetInputEl?.click()}>
-          + Browse PDFs / Scans / Lead Sheet (.xlsx)
+        <button type="button" class="primary" onclick={() => packetInputEl?.click()} disabled={session.busy}>
+          {session.busy ? 'Processing files…' : '+ Browse PDFs / Scans / Lead Sheet (.xlsx)'}
         </button>
-        <button type="button" onclick={() => void session.loadSyntheticDemo(true)}>
+        <button type="button" onclick={() => void session.loadSyntheticDemo(true)} disabled={session.busy}>
           Load US+FR Demo Case (3 PDFs + Lead Sheet)
         </button>
-        <button type="button" onclick={() => void session.loadFrenchSyntheticDemo()}>
+        <button type="button" onclick={() => void session.loadFrenchSyntheticDemo()} disabled={session.busy}>
           Load FR 4-Doc Demo (Avis + 2042 + Paie + RIB)
         </button>
       </div>

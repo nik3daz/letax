@@ -36,19 +36,30 @@
       </span>
     </div>
 
+    <div style="font-size: 0.73rem; color: var(--text-muted); margin-bottom: 0.25rem;">
+      Missed PII? Type any word/ID to redact every match across all files:
+    </div>
     <form onsubmit={handleSearchRedact} style="display: flex; gap: 0.35rem; margin-bottom: 0.5rem;">
       <input
         type="text"
-        placeholder="Search text → redact all..."
+        placeholder="e.g. nickname, account #, company…"
         bind:value={searchRedactQuery}
         style="flex: 1; min-width: 0; font-size: 0.82rem;"
       />
-      <select bind:value={searchRedactType} style="font-size: 0.78rem; max-width: 108px;">
+      <select bind:value={searchRedactType} style="font-size: 0.78rem; max-width: 108px;" aria-label="PII type for search redaction">
         {#each PII_TYPES as t}
           <option value={t}>{t}</option>
         {/each}
       </select>
-      <button type="submit" class="primary" style="font-size: 0.78rem; padding: 0.35rem 0.55rem;">Redact</button>
+      <button
+        type="submit"
+        class="primary"
+        disabled={!searchRedactQuery.trim()}
+        title="Find and redact every occurrence of the typed text across all loaded documents"
+        style="font-size: 0.78rem; padding: 0.35rem 0.55rem; white-space: nowrap;"
+      >
+        + Redact All
+      </button>
     </form>
 
     <div style="display: flex; gap: 0.4rem; font-size: 0.8rem;">

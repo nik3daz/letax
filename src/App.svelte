@@ -71,11 +71,17 @@
 
   async function handleFileList(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    session.busy = true;
+    session.ingestProgress = { current: 0, total: files.length, fileName: files[0].name, stage: 'Reading local file(s)' };
     const batch: Array<{ fileName: string; bytes: Uint8Array }> = [];
-    for (const file of Array.from(fileList)) {
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      session.ingestProgress = { current: i + 1, total: files.length, fileName: file.name, stage: 'Reading bytes locally' };
       const buf = await file.arrayBuffer();
       batch.push({ fileName: file.name, bytes: new Uint8Array(buf) });
     }
+    if (fileInputEl) fileInputEl.value = '';
     await session.ingestFiles(batch);
   }
 
@@ -152,8 +158,10 @@
         style="display: none;"
         onchange={(e) => void handleFileList((e.currentTarget as HTMLInputElement).files)}
       />
-      <button type="button" onclick={() => fileInputEl?.click()}>+ Add Files</button>
-      <button type="button" onclick={() => void session.loadSyntheticDemo(true)}>Demo Packet</button>
+      <button type="button" onclick={() => fileInputEl?.click()} disabled={session.busy}>
+        {session.busy ? 'Processing…' : '+ Add Files'}
+      </button>
+      <button type="button" onclick={() => void session.loadSyntheticDemo(true)} disabled={session.busy}>Demo Packet</button>
       <button type="button" class="danger" onclick={() => session.clearSession()} disabled={session.docs.length === 0}>
         Clear Session
       </button>
@@ -163,6 +171,36 @@
       </span>
     </div>
   </header>
+
+  {#if session.busy}
+    {@const pct = session.ingestProgress
+      ? Math.max(8, Math.round((session.ingestProgress.current / Math.max(1, session.ingestProgress.total)) * 100))
+      : 100}
+    <div
+      role="status"
+      aria-live="polite"
+      style="padding: 0.55rem 1rem; background: rgba(2, 132, 199, 0.14); border-bottom: 1px solid var(--accent); display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.82rem;"
+    >
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.6rem;">
+        <span style="display: inline-flex; align-items: center; gap: 0.5rem;">
+          <span class="letax-spinner"></span>
+          {#if session.ingestProgress}
+            <strong>
+              Processing {session.ingestProgress.current}/{session.ingestProgress.total}:
+            </strong>
+            <code>{session.ingestProgress.fileName}</code>
+            <span style="color: var(--text-muted);">— {session.ingestProgress.stage}…</span>
+          {:else}
+            <strong>{session.statusMessage}</strong>
+          {/if}
+        </span>
+        <span style="font-size: 0.76rem; color: var(--accent); font-weight: 600;">{pct}%</span>
+      </div>
+      <div class="letax-progress-track">
+        <div class="letax-progress-fill" style="width: {pct}%;"></div>
+      </div>
+    </div>
+  {/if}
 
   {#if status.sharedGithubIoOrigin}
     <div style="padding: 0.4rem 1rem; font-size: 0.78rem; background: rgba(245, 158, 11, 0.14); border-bottom: 1px solid var(--warn);">
