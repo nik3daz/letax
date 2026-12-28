@@ -78,6 +78,17 @@ export function generalizeAddress(
     };
   }
 
+  // 3. Swiss postal code + city ("8004 Zürich", "1204 Genève", "CH-8004 Zurich")
+  if (
+    /\b(?:CH-)?[1-9]\d{3}[ \t]+(?:Zürich|Zurich|Genève|Geneva|Basel|Bern|Lausanne|Zug|Winterthur|Luzern|Lucerne|Lugano)\b/i.test(
+      rawAddress,
+    )
+  ) {
+    return {
+      display: `${tag} [country: CH]`,
+    };
+  }
+
   return { display: tag };
 }
 

@@ -107,21 +107,48 @@ export const usTaxIdDetector: Detector = {
       }
     }
 
-    // 7. US Bank Account Number (label-driven since US account numbers have no fixed checksum)
+    // 7. Bank & Brokerage Account Numbers (supports colon or multi-space table rows like "Account   U98765432",
+    //    as well as IBKR/brokerage transfer account IDs like "U98765432" or "MS87654321", while never touching 12-char ISINs!)
+    const isIsinCode = (s: string) => /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(s);
     const acctLineRe =
-      /(?:account\s*(?:number|no\.?|#)|acct\.?\s*(?:no\.?|#)|direct\s+deposit\s+account)\s*[:#-]?\s*([A-Z0-9*•-]{5,17})\b/gi;
+      /\b(?:account(?:[ \t]*(?:number|no\.?|#|id))?|acct\.?(?:[ \t]*(?:no\.?|#))?|direct[ \t]+deposit[ \t]+account|xfer[ \t]+account)(?:[ \t]*[:#-][ \t]*|[ \t]{2,})([A-Z]{0,4}\d[A-Z0-9*•-]{4,17})\b/gi;
     while ((m = acctLineRe.exec(text)) !== null) {
       const val = m[1];
-      if (!/\d/.test(val)) continue;
+      if (!/\d/.test(val) || isIsinCode(val)) continue;
       const valStart = m.index + m[0].lastIndexOf(val);
       out.push({
         start: valStart,
         end: valStart + val.length,
         type: 'BANK_ACCOUNT',
-        score: 0.93,
+        score: 0.94,
         detector: this.name,
       });
     }
+
+    // Brokerage account codes (IBKR U12345678 / DU12345678, or transfer account MS87654321 in Transfers section)
+    const brokerAcctRe = /\b(D?U\d{7,9}|MS\d{7,10})\b/g;
+    while ((m = brokerAcctRe.exec(text)) !== null) {
+      const val = m[1];
+      if (isIsinCode(val)) continue;
+      const nearAcctOrXfer = hasNearbyKeyword(
+        unit,
+        m.index,
+        m.index + val.length,
+        /\b(?:account|transfers?|xfer|fop|acat)\b/i,
+        180,
+        40,
+      );
+      if (nearAcctOrXfer) {
+        out.push({
+          start: m.index,
+          end: m.index + val.length,
+          type: 'BANK_ACCOUNT',
+          score: 0.93,
+          detector: this.name,
+        });
+      }
+    }
+
     if (
       (unit.kind === 'form' || unit.kind === 'cell') &&
       unit.context &&
@@ -151,10 +178,15 @@ export const usAddressZipDetector: Detector = {
     const text = unit.text;
 
     // 1. Street address + optional Apt/Suite + optional City, ST ZIP
+    //    (ignore regulatory broker masthead boilerplate lines like "Authorised and regulated by...")
     const streetRe =
-      /\b\d{1,6}\s+(?:[NSEW]\.?\s+)?[A-Z][A-Za-z0-9.'-]+(?:\s+[A-Za-z0-9.'-]+){0,3}\s+(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Court|Ct|Way|Place|Pl|Parkway|Pkwy|Circle|Cir|Trail|Trl|Terrace|Ter|Highway|Hwy)\b\.?(?:,?\s*(?:Apt|Suite|Ste|Unit|#)\.?\s*[A-Za-z0-9-]+)?(?:,?\s+[A-Z][A-Za-z .'-]{1,28},\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?)?/g;
+      /\b\d{1,6}[ \t]+(?:[NSEW]\.?[ \t]+)?[A-Z][A-Za-z0-9.'-]+(?:[ \t]+[A-Za-z0-9.'-]+){0,3}[ \t]+(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Court|Ct|Way|Place|Pl|Parkway|Pkwy|Circle|Cir|Trail|Trl|Terrace|Ter|Highway|Hwy)\b\.?(?:,?[ \t]*(?:Apt|Suite|Ste|Unit|#)\.?[ \t]*[A-Za-z0-9-]+)?(?:,?[ \t]+[A-Z][A-Za-z .'-]{1,28},[ \t]*[A-Z]{2}[ \t]+\d{5}(?:-\d{4})?)?/g;
     let m: RegExpExecArray | null;
     while ((m = streetRe.exec(text)) !== null) {
+      const lineSlice = text.slice(Math.max(0, m.index - 80), Math.min(text.length, m.index + m[0].length + 120));
+      if (/\b(?:authorised\s+and\s+regulated\s+by|member\s+of\s+sipc|financial\s+conduct\s+authority)\b/i.test(lineSlice)) {
+        continue;
+      }
       out.push({ start: m.index, end: m.index + m[0].length, type: 'ADDRESS', score: 0.92, detector: this.name });
     }
 

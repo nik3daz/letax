@@ -93,9 +93,9 @@ export const gazetteerNameDetector: Detector = {
     const text = unit.text;
     const out: Match[] = [];
 
-    // Match 2–3 capitalized name tokens (with optional middle initial or noble particle `de`/`du`)
+    // Match 2–3 capitalized name tokens separated by a SINGLE space (never bridging across 3-space table columns or newlines!)
     const candidateRe =
-      /\b([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][a-zà-ÿ'’-]{1,22})(?:\s+(?:([A-Z])\.|(de|du|des|le|la|van|von)))?\s+([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]{1,24})\b/g;
+      /\b([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][a-zà-ÿ'’-]{1,22})(?: (?:([A-Z])\.|(de|du|des|le|la|van|von)))? ([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]{1,24})\b/g;
 
     let m: RegExpExecArray | null;
     while ((m = candidateRe.exec(text)) !== null) {

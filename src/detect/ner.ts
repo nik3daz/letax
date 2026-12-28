@@ -16,10 +16,6 @@ export interface TextWindow {
   text: string;
 }
 
-/**
- * Split long document pages into overlapping character windows (`maxChars = 1200`, `stride = 960`)
- * aligned on whitespace boundaries so token-classification models never truncate entities mid-span (M7).
- */
 export function splitTextIntoOverlappingWindows(
   text: string,
   maxChars = 1200,
@@ -59,10 +55,6 @@ export function splitTextIntoOverlappingWindows(
   return windows;
 }
 
-/**
- * Merge overlapping `Match` spans emitted across sliding windows, keeping highest confidence
- * and taking union bounds on partial overlaps of the same PII type.
- */
 export function mergeWindowedNerMatches(matches: Match[]): Match[] {
   if (matches.length <= 1) return matches;
   const sorted = [...matches].sort((a, b) => a.start - b.start || b.end - a.end);
@@ -86,39 +78,48 @@ interface ContextualTriggerRule {
   score: number;
 }
 
+const LEGAL_BOILERPLATE_SECTION_RE =
+  /\b(?:Notes\/Legal Notes|Legal Notes|clearing agents or sub-custodians|Authorised and regulated by|member of SIPC|Global Financial Information Services)\b/i;
+
 /**
  * Contextual Sequence Detector (`ner:contextual-lite`):
- * Provides fast, zero-download EN + FR linguistic context tagging for free-text letters, deeds,
- * and advisor notes ("prepared by ...", "signed by ...", "Maître ...", "Cabinet ...", "demeurant à ...").
+ * Uses STRICT single-space (` `) word separators so multi-column PDF table rows (separated by `   ` 3 spaces)
+ * and line breaks (`\n`) NEVER merge adjacent columns (`Employee Name` + `Company GmbH`) into one entity!
  */
 const CONTEXTUAL_SEQUENCE_RULES: ContextualTriggerRule[] = [
-  // Person triggers (EN + FR legal/tax prose)
+  // Person triggers (EN + FR legal/tax prose — single space between name tokens)
   {
-    re: /\b(?:prepared\s+by|signed\s+by|submitted\s+by|attn|attention|dear|ma[iî]tre|me\.|docteur|dr\.|au\s+nom\s+de|soussign[eé]e?|b[eé]n[eé]ficiaire|donateur|donataire|h[eé]ritier)\s+([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]{1,24}(?:\s+[A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]{1,24}){1,3})\b/g,
+    re: /\b(?:prepared by|signed by|submitted by|attn|attention|dear|ma[iî]tre|me\.|docteur|dr\.|au nom de|soussign[eé]e?|b[eé]n[eé]ficiaire|donateur|donataire|h[eé]ritier) ([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]{1,24}(?: [A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]{1,24}){1,3})\b/g,
     type: 'PERSON',
     score: 0.86,
   },
-  // Organization / Employer / Bank / Notaire triggers (EN + FR)
+  // Organization / Employer / Bank / Notaire triggers (single space between tokens)
   {
-    re: /\b(?:employed\s+(?:by|at)|paid\s+by|issued\s+by|held\s+at|account\s+at|cabinet|soci[eé]t[eé]|[eé]tude\s+de|banque|aupr[eè]s\s+de\s+la\s+banque|compagnie)\s+([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ0-9&.'’-]{1,28}(?:\s+[A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ0-9&][A-Za-zÀ-ÿ0-9&.'’-]{1,28}){0,4})\b/g,
+    re: /\b(?:employed (?:by|at)|paid by|issued by|held at|account at|cabinet|soci[eé]t[eé]|[eé]tude de|banque|aupr[eè]s de la banque|compagnie) ([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ0-9&.'’-]{1,28}(?: [A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ0-9&][A-Za-zÀ-ÿ0-9&.'’-]{1,28}){0,4})\b/g,
     type: 'ORG',
     score: 0.84,
   },
-  // Organization legal-entity suffixes ("Acme Bio SAS", "Horizon Holdings LLC", "Dupont Conseil SARL")
+  // Organization legal-entity suffixes ("Acme Switzerland GmbH", "UBS Switzerland AG", "Horizon Bio SAS")
+  // Strictly single-space (` `) separated so prior table columns ("Mercer Daniel   ", "Payroll ACH   ") are never absorbed!
   {
-    re: /\b([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ0-9&'’-]{2,24}(?:\s+[A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ0-9&'’-]{1,24}){0,3}\s+(?:Inc\.?|LLC|LLP|Corp\.?|Corporation|Ltd\.?|PLC|SASU?|SARL|EURL|SA|SCI|SCP|SELARL|GmbH|BV|AG))\b/g,
+    re: /\b([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ0-9&'’-]{1,24}(?: [A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ0-9&][A-Za-zÀ-ÿ0-9&.'’-]{1,24}){0,3} (?:Inc\.?|LLC|LLP|Corp\.?|Corporation|Ltd\.?|PLC|SASU?|SARL|EURL|SA|SCI|SCP|SELARL|GmbH|BV|AG))\b/g,
     type: 'ORG',
     score: 0.87,
   },
-  // Prose residential address triggers ("residing at ...", "demeurant au ...", "domicilié à ...")
+  // Prose residential address triggers ("residing at ...", "demeurant au ...")
   {
-    re: /\b(?:residing\s+at|located\s+at|living\s+at|demeurant\s+(?:au|à)?|domicili[eé]e?\s+(?:au|à)?|sis\s+(?:au|à)?)\s+(\d{1,5}[^\n.;]{6,65})/gi,
+    re: /\b(?:residing at|located at|living at|demeurant(?: au| à)?|domicili[eé]e?(?: au| à)?|sis(?: au| à)?) (\d{1,5}[^\n.;]{6,65})/gi,
     type: 'ADDRESS',
     score: 0.85,
   },
 ];
 
 export function runWindowedContextualNer(text: string): Match[] {
+  // Skip boilerplate legal disclosure pages ("Notes/Legal Notes", clearing sub-custodian lists)
+  if (/^(?:Notes\/Legal Notes|Codes)\b/.test(text.trim())) {
+    return [];
+  }
+
   const windows = splitTextIntoOverlappingWindows(text, 1200, 240);
   const rawMatches: Match[] = [];
 
@@ -129,6 +130,16 @@ export function runWindowedContextualNer(text: string): Match[] {
       while ((m = rule.re.exec(win.text)) !== null) {
         const captured = m[1].trim().replace(/[,.;:]+$/, '');
         if (captured.length < 3 || captured.includes('[[')) continue;
+        // Skip boilerplate broker/regulator mastheads & legal sub-custodian paragraphs
+        const ctxStart = Math.max(0, m.index - 100);
+        const ctxEnd = Math.min(win.text.length, m.index + m[0].length + 100);
+        const nearby = win.text.slice(ctxStart, ctxEnd);
+        if (rule.type === 'ORG' && LEGAL_BOILERPLATE_SECTION_RE.test(nearby)) continue;
+        // Skip traded stock/ETF security descriptions in Financial Instrument tables ("ALPHABET INC-CL C")
+        if (rule.type === 'ORG' && /^[A-Z0-9 &.-]+$/.test(captured) && /\b(?:Financial Instrument|NASDAQ|ARCA|NYSE|ETF|COMMON)\b/.test(nearby)) {
+          continue;
+        }
+
         const innerOffset = m[0].indexOf(captured);
         if (innerOffset < 0) continue;
         const absStart = win.charOffset + m.index + innerOffset;

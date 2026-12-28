@@ -66,8 +66,22 @@ function inferRoleFromContext(det: Detection, unit?: TextUnit): Role {
     return 'BANK';
   }
   if (det.type === 'ORG' || det.type === 'EIN' || det.type === 'SIRET' || det.type === 'SIREN' || det.type === 'VAT') {
-    if (/\b(?:payer|1099|[eé]tablissement\s+payeur|banque|bank)\b/i.test(ctx)) {
-      return /\b(?:banque|bank)\b/i.test(ctx) ? 'BANK' : 'PAYER';
+    const detVal = det.text || '';
+    const docHeader = unit ? unit.text.slice(0, 260) : '';
+    if (
+      /\b(?:banque|bank|ubs|credit\s+suisse|bnp|soci[eé]t[eé]\s+g[eé]n[eé]rale|citibank|chase|wells\s+fargo|barclays|hsbc|iban|payment\s+details)\b/i.test(
+        `${ctx} ${detVal}`,
+      )
+    ) {
+      return 'BANK';
+    }
+    if (
+      /\b(?:payer|1099|[eé]tablissement\s+payeur|broker|brokers|ibkr|activity\s+statement|dividend)\b/i.test(
+        `${ctx} ${detVal} ${docHeader}`,
+      ) &&
+      !/\b(?:payslip|bulletin\s+de\s+paie|form\s+w-2|employee\s+name)\b/i.test(docHeader)
+    ) {
+      return 'PAYER';
     }
     return 'EMPLOYER';
   }
@@ -271,7 +285,8 @@ export function buildEntitiesFromDetections(
       det.type === 'EMAIL' ||
       det.type === 'PHONE' ||
       det.type === 'ADDRESS' ||
-      det.type === 'ZIP'
+      det.type === 'ZIP' ||
+      (det.type === 'ID_OTHER' && roleHint === 'TAXPAYER')
     ) {
       return entities.find((e) => e.role === 'TAXPAYER');
     }
@@ -280,36 +295,57 @@ export function buildEntitiesFromDetections(
 
   // Also link masked SSNs ("XXX-XX-4320") to the owner of full SSN ending in "4320"
   const last4Owner = new Map<string, SessionEntity>();
+  // Ensure 1-to-1 reversibility: an owner entity only absorbs a single canonical value per attribute type
+  // (e.g. a second distinct brokerage account MS87654321 or second address gets its own numbered tag!)
+  const ownedCanonicalByEntityAndType = new Map<string, string>();
 
   for (const det of active) {
     if (det.type === 'PERSON' || det.type === 'ORG') continue;
-    const key = `${det.type}:${canonicalEntityValueKey(det.text, det.type)}`;
+    const canonVal = canonicalEntityValueKey(det.text, det.type);
+    const key = `${det.type}:${canonVal}`;
 
     let owner = standaloneByKey.get(key);
+    let isMaskedSsnMatch = false;
     if (!owner && det.type === 'SSN' && /^[X*•]/i.test(det.text)) {
       const m4 = /(\d{4})$/.exec(det.text.trim());
       if (m4 && last4Owner.has(m4[1])) {
         owner = last4Owner.get(m4[1]);
+        isMaskedSsnMatch = true;
       }
     }
     if (!owner) {
-      owner = findOwnerEntity(det);
+      const candidateOwner = findOwnerEntity(det);
+      if (candidateOwner) {
+        const slotKey = `${candidateOwner.id}:${det.type}`;
+        const existingCanon = ownedCanonicalByEntityAndType.get(slotKey);
+        // DOB on US vs FR docs ("06/18/1984" vs "18/06/1984") represents the same person's DOB;
+        // for BANK_ACCOUNT, IBAN, ADDRESS, EMAIL, PHONE, etc., distinct values get distinct reversible tags.
+        if (!existingCanon || existingCanon === canonVal || det.type === 'DOB') {
+          owner = candidateOwner;
+          if (!existingCanon) ownedCanonicalByEntityAndType.set(slotKey, canonVal);
+        }
+      }
     }
 
     if (owner) {
       if (!owner.detectionIds.includes(det.id)) {
         owner.detectionIds.push(det.id);
       }
-      standaloneByKey.set(key, owner);
+      if (!isMaskedSsnMatch) {
+        standaloneByKey.set(key, owner);
+      }
       if (det.type === 'SSN') {
         const d = det.text.replace(/\D/g, '');
         if (d.length >= 4) last4Owner.set(d.slice(-4), owner);
       }
     } else {
       const vaultHit = existingVaultTagMap?.get(key);
+      // Standalone extra IDs/addresses use role 'OTHER' so recomputeEntityTags names them [[BANK_ACCOUNT_1]], [[ADDRESS_1]], etc.
+      const inferred = inferRoleFromContext(det, unitById.get(det.unitId));
+      const standaloneRole: Role = SINGLETON_ROLES.has(inferred) ? 'OTHER' : inferred;
       const created: SessionEntity = {
         id: uid('ent_'),
-        role: vaultHit?.role ?? inferRoleFromContext(det, unitById.get(det.unitId)),
+        role: vaultHit?.role ?? standaloneRole,
         tag: '',
         displayName: vaultHit?.displayName ?? det.text.trim(),
         primaryType: det.type,

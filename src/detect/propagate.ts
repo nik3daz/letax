@@ -128,7 +128,7 @@ export function buildPropagationMatches(
   for (const unit of units) {
     const matches = existingByUnit.get(unit.id) ?? [];
     for (const m of matches) {
-      if (m.score >= 0.84) {
+      if (m.score >= 0.84 || (m.type === 'PERSON' && m.score >= 0.78)) {
         registerSeed(unit.text.slice(m.start, m.end), m.type, 'propagate');
       }
     }

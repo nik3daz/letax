@@ -8,15 +8,15 @@ interface LabelRule {
 
 const INLINE_LABEL_RULES: LabelRule[] = [
   {
-    re: /(?:employer'?s?\s+name|payer'?s?\s+name|lender'?s?\s+name|company\s+name|nom\s+de\s+l['’]employeur|employeur|raison\s+sociale|[eé]tablissement\s+payeur|organisme)\s*[:]\s*([^\n;|]{2,64})/gi,
+    re: /(?:employer'?s?[ \t]+name|payer'?s?[ \t]+name|lender'?s?[ \t]+name|company[ \t]+name|bank[ \t]+name|nom[ \t]+de[ \t]+l['’]employeur|employeur|raison[ \t]+sociale|[eé]tablissement[ \t]+payeur|organisme)(?:[ \t]*:[ \t]*|[ \t]{3,})([^\n;|]{2,64})/gi,
     type: 'ORG',
   },
   {
-    re: /(?:employee(?:'?s?\s+name)?|taxpayer(?:'?s?\s+name)?|your\s+first\s+name(?:\s+and\s+middle\s+initial)?|last\s+name|spouse(?:'?s?\s+name)?|dependent(?:'?s?\s+name)?|recipient(?:'?s?\s+name)?|preparer(?:'?s?\s+name)?|nom\s+de\s+naissance|nom\s+d['’]usage|nom\s+et\s+pr[eé]nom(?:s)?|pr[eé]nom(?:s)?|nom\s+du\s+salari[eé]|d[eé]clarant\s*[12]|contribuable|titulaire(?:\s+du\s+compte)?|(?<!(?:employer'?s?|payer'?s?|lender'?s?|company|bank|form)\s+)(?:\bnom|\bname))\s*[:]\s*([^\n;|]{2,60})/gi,
+    re: /(?:employee(?:'?s?[ \t]+name)?|taxpayer(?:'?s?[ \t]+name)?|your[ \t]+first[ \t]+name(?:[ \t]+and[ \t]+middle[ \t]+initial)?|last[ \t]+name|spouse(?:'?s?[ \t]+name)?|dependent(?:'?s?[ \t]+name)?|recipient(?:'?s?[ \t]+name)?|preparer(?:'?s?[ \t]+name)?|nom[ \t]+de[ \t]+naissance|nom[ \t]+d['’]usage|nom[ \t]+et[ \t]+pr[eé]nom(?:s)?|pr[eé]nom(?:s)?|nom[ \t]+du[ \t]+salari[eé]|d[eé]clarant[ \t]*[12]|contribuable|titulaire(?:[ \t]+du[ \t]+compte)?|(?<!(?:employer'?s?|payer'?s?|lender'?s?|company|bank|form|account|customer|security|file)[ \t]+)(?:\bnom|\bname))(?:[ \t]*:[ \t]*|[ \t]{3,})([^\n;|]{2,60})/gi,
     type: 'PERSON',
   },
   {
-    re: /(?:home\s+address|street\s+address|mailing\s+address|employer'?s?\s+address|adresse(?:\s+postale|\s+du\s+domicile)?|domicile)\s*[:]\s*([^\n;|]{4,80})/gi,
+    re: /(?:home[ \t]+address|street[ \t]+address|mailing[ \t]+address|employer'?s?[ \t]+address|adresse(?:[ \t]+postale|[ \t]+du[ \t]+domicile)?|domicile)(?:[ \t]*:[ \t]*|[ \t]{3,})([^\n;|]{4,80})/gi,
     type: 'ADDRESS',
   },
 ];
@@ -156,6 +156,9 @@ export const labelContextDetector: Detector = {
       while ((m = rule.re.exec(text)) !== null) {
         const cleaned = cleanCapturedValue(m[1]);
         if (cleaned.length < 2 || NON_NAME_STOPWORDS.test(cleaned)) continue;
+        if (rule.type === 'PERSON' && (/\d/.test(cleaned) || /\b(?:iban|amount|prior|current|code|symbol)\b/i.test(cleaned))) {
+          continue;
+        }
         if (cleaned.includes('[[') || cleaned.includes('«REDACTED»')) continue;
         if (/^[$€]?\s*-?\d[\d,.\s]*[$€]?$/.test(cleaned)) continue;
         const relIdx = m[0].indexOf(cleaned);

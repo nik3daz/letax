@@ -37,9 +37,9 @@ export const paranoidModeDetector: Detector = {
     const text = unit.text;
     const out: Match[] = [];
 
-    // 1. Any multi-word capitalized proper noun phrase where words are not structural tax labels
+    // 1. Any multi-word capitalized proper noun phrase separated by single spaces where words are not structural tax labels
     const properPhraseRe =
-      /\b([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]{2,}(?:\s+[A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]{2,}){1,3})\b/g;
+      /\b([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]{2,}(?: [A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ'’-]{2,}){1,3})\b/g;
     let m: RegExpExecArray | null;
     while ((m = properPhraseRe.exec(text)) !== null) {
       const words = m[1].split(/\s+/);

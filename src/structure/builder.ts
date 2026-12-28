@@ -32,6 +32,10 @@ export function classifyTaxDocument(ingested: IngestedDocument): string {
   }
   if (/\b2042\b|\bD[eé]claration\s+des\s+revenus\b/i.test(sample)) return 'FR Déclaration 2042';
   if (/\bBulletin\s+de\s+(?:paie|salaire)\b|\bNet\s+[àa]\s+payer\b/i.test(sample)) return 'FR Bulletin de paie';
+  if (/\bPAYSLIP\b|\bPayslip\s+summary\b|\bTaxable\s+Earnings\b/i.test(sample)) return 'Payslip / Salary Statement';
+  if (/\bActivity\s+Statement\b|\bMark-to-Market\s+Performance\b|\bRealized\s*&\s*Unrealized\b/i.test(sample)) {
+    return 'Brokerage Activity Statement';
+  }
   if (/\bRelev[eé]\s+d['’]identit[eé]\s+bancaire\b|\bRIB\b/i.test(sample)) return 'FR RIB';
   return ingested.meta.kind === 'image' ? 'Scanned Tax Document' : 'Tax Document';
 }
