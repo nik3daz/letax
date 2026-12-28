@@ -13,6 +13,7 @@
   let dragStart = $state<{ x: number; y: number } | null>(null);
   let dragCurrent = $state<{ x: number; y: number } | null>(null);
   let labelInputEl = $state<HTMLInputElement | null>(null);
+  let labelBeforeEdit = $state<string>('');
 
   // Move / resize interaction state for manual boxes
   let activeBoxDrag = $state<{
@@ -168,7 +169,12 @@
 
   function handleMouseUp() {
     if (activeBoxDrag) {
+      const finished = activeBoxDrag;
       activeBoxDrag = null;
+      const updated = session.detections.find((d) => d.id === finished.detId);
+      if (updated?.manualRect) {
+        session.logManualBoxAdjustment(finished.detId, finished.mode, finished.origRect, updated.manualRect);
+      }
       return;
     }
     if (!drawMode || !dragStart || !dragCurrent) return;
@@ -290,14 +296,24 @@
           aria-label="Text written on redaction box"
           placeholder="[[REDACTED]]"
           value={selectedDet.customLabel ?? session.tagForDetection(selectedDet)}
+          onfocus={(e) => {
+            labelBeforeEdit = (e.currentTarget as HTMLInputElement).value;
+          }}
           oninput={(e) => session.updateDetectionCustomLabel(selectedDet.id, (e.currentTarget as HTMLInputElement).value)}
+          onblur={(e) => {
+            session.commitDetectionCustomLabel(selectedDet.id, labelBeforeEdit, (e.currentTarget as HTMLInputElement).value);
+          }}
           style="width: 170px; padding: 0.24rem 0.5rem; font-size: 0.8rem;"
         />
         <div style="display: inline-flex; gap: 0.22rem; flex-wrap: wrap;">
           {#each QUICK_LABELS as preset}
             <button
               type="button"
-              onclick={() => session.updateDetectionCustomLabel(selectedDet.id, preset)}
+              onclick={() => {
+                const prev = selectedDet.customLabel ?? session.tagForDetection(selectedDet);
+                session.updateDetectionCustomLabel(selectedDet.id, preset);
+                session.commitDetectionCustomLabel(selectedDet.id, prev, preset);
+              }}
               style="padding: 0.14rem 0.4rem; font-size: 0.72rem; background: var(--bg-panel);"
             >
               {preset}

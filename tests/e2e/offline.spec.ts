@@ -71,11 +71,12 @@ test('Simple Mode (Danielle) & Debug/Advanced 4-step offline E2E with zero non-H
   await labelInput.fill('[[CUSTOM_COVER]]');
   await expect(page.locator('[data-redaction-box]', { hasText: '[[CUSTOM_COVER]]' })).toBeVisible();
 
-  // Step 3 (Simple Mode): Download & Copy screen
+  // Step 3 (Simple Mode): Download & Copy screen + subtle Edit Log export button
   await page.getByRole('button', { name: '3. Download & Copy', exact: true }).click();
   await expect(page.getByText('✓ Ready to share')).toBeVisible();
   await expect(page.getByRole('button', { name: /Download All 3 Redacted PDFs/ })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Copy Text for ChatGPT / Gemini', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: /Download Edit Log \(\d+\)/ })).toBeVisible();
 
   // Toggle Debug Mode back ON to verify full M5c–M10 advanced controls still work offline
   await page.getByRole('button', { name: 'Debug', exact: true }).click();

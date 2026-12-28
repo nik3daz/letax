@@ -61,8 +61,15 @@
     if (!canExport) return;
     await navigator.clipboard.writeText(textToCopy);
     await recordAudit(`clipboard.${format}`, textToCopy);
+    session.logExportAction('export_text', session.sourceDocs.length);
     copyFeedback = '✓ Copied to clipboard!';
     setTimeout(() => (copyFeedback = ''), 2400);
+  }
+
+  async function downloadEditLog() {
+    const json = await session.exportEditLogJson();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    triggerDownload(`letax-edit-log-${dateStamp}.json`, new Blob([json], { type: 'application/json;charset=utf-8' }));
   }
 
   async function downloadTextFile(name: string, content: string, mime = 'text/markdown;charset=utf-8') {
@@ -144,6 +151,7 @@
           return;
         }
       }
+      session.logExportAction('export_pdf', targets.length);
       pdfDownloadMessage =
         targets.length > 1 ? `✓ Downloaded ${targets.length} redacted PDFs!` : '✓ Redacted PDF downloaded!';
       setTimeout(() => (pdfDownloadMessage = ''), 3500);
@@ -250,6 +258,20 @@
             showModeToggle={false}
           />
         </div>
+
+        {#if session.editLogCount > 0}
+          <div style="display: flex; justify-content: flex-end; align-items: center; gap: 0.5rem; font-size: 0.76rem; color: var(--text-muted);">
+            <span>Want to help improve auto-redaction?</span>
+            <button
+              type="button"
+              onclick={() => void downloadEditLog()}
+              style="padding: 0.2rem 0.55rem; font-size: 0.75rem; background: transparent;"
+              title="Downloads a privacy-safe log of your manual edits (no filenames or missed client PII included)"
+            >
+              Download Edit Log ({session.editLogCount})
+            </button>
+          </div>
+        {/if}
       {/if}
     </div>
   </section>

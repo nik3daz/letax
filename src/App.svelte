@@ -56,6 +56,7 @@
 
     // Quietly warm & cache the real in-browser ONNX PII model in the background
     void session.initAiRedactor();
+    void session.refreshEditLogCount();
 
     return () => {
       window.removeEventListener('online', updateStatus);
@@ -93,6 +94,17 @@
         session.activeTab = session.docs.length > 0 ? 'review' : 'intake';
       }
     }
+  }
+
+  async function downloadEditLogFromDebug() {
+    const json = await session.exportEditLogJson();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const url = URL.createObjectURL(new Blob([json], { type: 'application/json;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `letax-edit-log-${dateStamp}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   const simpleSteps: Array<{ id: ActiveTab; label: string }> = [
@@ -366,12 +378,34 @@
   </main>
 
   {#if session.debugMode}
-    <footer style="display: flex; justify-content: space-between; align-items: center; padding: 0.35rem 1rem; font-size: 0.76rem; color: var(--text-muted); background: var(--bg-panel); border-top: 1px solid var(--border);">
+    <footer style="display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; flex-wrap: wrap; padding: 0.35rem 1rem; font-size: 0.76rem; color: var(--text-muted); background: var(--bg-panel); border-top: 1px solid var(--border);">
       <span>{session.statusMessage}</span>
-      <span>
-        Client: <strong style="color: var(--text);">{session.activeClientLabel}</strong> · Tax Year:
-        <strong style="color: var(--text);">{session.taxYear}</strong> · AI NER:
-        <strong style="color: var(--text);">{session.nerStatus.modelName}</strong>
+      <span style="display: inline-flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+        <span>
+          Client: <strong style="color: var(--text);">{session.activeClientLabel}</strong> · Tax Year:
+          <strong style="color: var(--text);">{session.taxYear}</strong> · AI NER:
+          <strong style="color: var(--text);">{session.nerStatus.modelName}</strong>
+        </span>
+        <span style="display: inline-flex; align-items: center; gap: 0.3rem; padding-left: 0.5rem; border-left: 1px solid var(--border);">
+          <button
+            type="button"
+            disabled={session.editLogCount === 0}
+            onclick={() => void downloadEditLogFromDebug()}
+            style="padding: 0.14rem 0.48rem; font-size: 0.72rem;"
+            title="Export privacy-safe manual edit telemetry JSON across sessions"
+          >
+            Export Edit Log ({session.editLogCount})
+          </button>
+          {#if session.editLogCount > 0}
+            <button
+              type="button"
+              onclick={() => void session.clearEditLog()}
+              style="padding: 0.14rem 0.42rem; font-size: 0.72rem;"
+            >
+              Clear Log
+            </button>
+          {/if}
+        </span>
       </span>
     </footer>
   {/if}

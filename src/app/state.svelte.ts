@@ -6,9 +6,21 @@ import {
 } from '../anonymize/entities';
 import { buildAnonymizedExport, type AnonymizedExportBundle } from '../anonymize/exporter';
 import type { Detection, DetectionStatus, Match, PiiType, Rect, Role, TextUnit } from '../core/types';
+import { rectsForSpan } from '../core/units';
+import { uid } from '../core/util';
 import { runDetectionEnsemble } from '../detect/ensemble';
 import type { NerTierStatus } from '../detect/ner';
 import type { SeedPiiEntry } from '../detect/propagate';
+import { classifyTaxDocument } from '../structure/builder';
+import {
+  buildSanitizedContextSnippet,
+  editLogStore,
+  isSafeToLogAsFalsePositive,
+  normalizeBoxToPagePct,
+  toCharShape,
+  type EditLogAction,
+  type EditLogEvent,
+} from '../telemetry/edit-log';
 import { getNerWorker } from '../workers/client';
 import { ingestImageBytes } from '../ingest/image';
 import { ingestPdfBytes } from '../ingest/pdf';
@@ -77,6 +89,10 @@ class LetaxSessionState {
   });
   nerScanning = $state<boolean>(false);
   extraNerMatchesByUnit = $state<Map<string, Match[]>>(new Map());
+
+  // Persistent privacy-safe manual-edit telemetry log count
+  private sessionId: string = uid('sess_');
+  editLogCount = $state<number>(0);
 
   docs = $state<LoadedSessionDoc[]>([]);
   selectedDocId = $state<string | null>(null);
@@ -262,8 +278,111 @@ class LetaxSessionState {
   applyQuickClientSeeds(): void {
     if (this.docs.length > 0) {
       this.recomputeDetectionsAndEntities();
+      const seedHits = this.detections.filter(
+        (d) => d.status !== 'rejected' && d.detectors.includes('client:seed'),
+      ).length;
+      if (this.manualSeeds.length > 0) {
+        void this.appendEditLog({
+          action: 'client_seed_applied',
+          hitCount: seedHits,
+          notes: `names=${this.manualSeeds.filter((s) => s.type === 'PERSON').length}, addresses_or_extra=${this.manualSeeds.filter((s) => s.type !== 'PERSON').length}`,
+        });
+      }
       this.statusMessage = `Updated redactions across ${this.docs.length} document(s).`;
     }
+  }
+
+  async refreshEditLogCount(): Promise<void> {
+    this.editLogCount = await editLogStore.count();
+  }
+
+  async exportEditLogJson(): Promise<string> {
+    const payload = await editLogStore.exportPayload();
+    return JSON.stringify(payload, null, 2);
+  }
+
+  async clearEditLog(): Promise<void> {
+    await editLogStore.clear();
+    this.editLogCount = 0;
+  }
+
+  private docMetaForLog(docId?: string): {
+    docAnonId?: string;
+    docFormType?: string;
+    pageCount?: number;
+  } {
+    if (!docId) return {};
+    const doc = this.docs.find((d) => d.ingested.meta.id === docId);
+    if (!doc) return { docAnonId: docId.slice(0, 12) };
+    return {
+      docAnonId: `doc_${doc.ingested.meta.sha256.slice(0, 8)}`,
+      docFormType: classifyTaxDocument(doc.ingested),
+      pageCount: doc.ingested.meta.pageCount,
+    };
+  }
+
+  private async appendEditLog(
+    partial: Omit<EditLogEvent, 'id' | 'timestamp' | 'sessionId' | 'aiModelTier'>,
+  ): Promise<void> {
+    await editLogStore.append({
+      ...partial,
+      sessionId: this.sessionId,
+      aiModelTier: this.nerStatus.activeTier,
+    });
+    this.editLogCount = await editLogStore.count();
+  }
+
+  logManualBoxAdjustment(detId: string, mode: 'move' | 'resize', prevRect: Rect, nextRect: Rect): void {
+    const dx = Math.abs(nextRect.x - prevRect.x) + Math.abs(nextRect.y - prevRect.y);
+    const dw = Math.abs(nextRect.w - prevRect.w) + Math.abs(nextRect.h - prevRect.h);
+    if (dx + dw < 1.5) return;
+    const det = this.detections.find((d) => d.id === detId);
+    if (!det) return;
+    const doc = this.docs.find((d) => d.ingested.meta.id === det.docId);
+    const unit = this.allUnits.find((u) => u.id === det.unitId);
+    const pageIndex = unit?.page ?? 0;
+    const pageSize = doc?.ingested.pageSizes[pageIndex];
+    void this.appendEditLog({
+      action: mode === 'move' ? 'manual_box_move' : 'manual_box_resize',
+      ...this.docMetaForLog(det.docId),
+      pageIndex,
+      piiType: det.type,
+      detectors: det.detectors,
+      prevBoxPct: normalizeBoxToPagePct(prevRect, pageSize),
+      boxPct: normalizeBoxToPagePct(nextRect, pageSize),
+    });
+  }
+
+  commitDetectionCustomLabel(id: string, prevLabel: string, nextLabel: string): void {
+    const cleanPrev = prevLabel.trim();
+    const cleanNext = nextLabel.trim();
+    if (!cleanNext || cleanPrev === cleanNext) return;
+    const det = this.detections.find((d) => d.id === id);
+    if (!det) return;
+    const unit = this.allUnits.find((u) => u.id === det.unitId);
+    void this.appendEditLog({
+      action: 'relabel_box',
+      ...this.docMetaForLog(det.docId),
+      pageIndex: unit?.page,
+      piiType: det.type,
+      detectors: det.detectors,
+      shape: det.text === '[MANUAL_REGION]' ? '[MANUAL_REGION]' : toCharShape(det.text),
+      prevLabel: cleanPrev,
+      newLabel: cleanNext,
+    });
+  }
+
+  logExportAction(action: 'export_pdf' | 'export_text', fileCount: number): void {
+    const forms = [...new Set(this.sourceDocs.map((d) => classifyTaxDocument(d.ingested)))];
+    const activeDets = this.detections.filter((d) => d.status !== 'rejected').length;
+    const rejectedDets = this.detections.filter((d) => d.status === 'rejected').length;
+    const manualDets = this.detections.filter((d) => d.status !== 'rejected' && d.detector.startsWith('manual:')).length;
+    void this.appendEditLog({
+      action,
+      docFormType: forms.join(', ') || undefined,
+      hitCount: fileCount,
+      notes: `active=${activeDets}, unredacted=${rejectedDets}, manual=${manualDets}`,
+    });
   }
 
   recomputeDetectionsAndEntities(): void {
@@ -537,7 +656,63 @@ class LetaxSessionState {
   }
 
   updateStatus(id: string, status: DetectionStatus, scope: StatusScope = 'one'): void {
+    const target = this.detections.find((d) => d.id === id);
+    const beforeStatuses = new Map(this.detections.map((d) => [d.id, d.status]));
     this.detections = setDetectionStatus(this.detections, id, status, scope);
+
+    if (target) {
+      const changedCount = this.detections.filter((d) => beforeStatuses.get(d.id) !== d.status).length;
+      if (changedCount > 0) {
+        const unit = this.allUnits.find((u) => u.id === target.unitId);
+        const doc = this.docs.find((d) => d.ingested.meta.id === target.docId);
+        const pageIndex = unit?.page ?? 0;
+        const unitDets = this.detections.filter((d) => d.unitId === target.unitId);
+        const rect =
+          target.manualRect ??
+          (unit && target.end > target.start ? rectsForSpan(unit, target.start, target.end)[0] : undefined);
+        const shape = target.text === '[MANUAL_REGION]' ? '[MANUAL_REGION]' : toCharShape(target.text);
+        const action: EditLogAction =
+          status === 'rejected'
+            ? scope === 'one'
+              ? 'unredact_one'
+              : scope === 'value'
+                ? 'unredact_all_value'
+                : 'unredact_all_type'
+            : 'rehide_one';
+
+        const isFp = status === 'rejected';
+        const rawFp = isFp && isSafeToLogAsFalsePositive(target.text) ? target.text.trim() : undefined;
+        const marker = isFp
+          ? rawFp
+            ? `<UNREDACTED text=${JSON.stringify(rawFp)}>`
+            : `<UNREDACTED shape="${shape}">`
+          : `<REHIDDEN shape="${shape}" len=${target.text.length}>`;
+
+        void this.appendEditLog({
+          action,
+          ...this.docMetaForLog(target.docId),
+          pageIndex,
+          piiType: target.type,
+          detectors: target.detectors,
+          score: Math.round(target.score * 100) / 100,
+          shape,
+          charLen: target.text.length,
+          wordCount: target.text.trim().split(/\s+/).filter(Boolean).length,
+          rawFalsePositive: rawFp,
+          sanitizedContext: buildSanitizedContextSnippet(
+            unit,
+            target.start,
+            target.end,
+            unitDets,
+            (d) => this.tagForDetection(d),
+            marker,
+          ),
+          boxPct: normalizeBoxToPagePct(rect, doc?.ingested.pageSizes[pageIndex]),
+          hitCount: changedCount,
+        });
+      }
+    }
+
     this.refreshEntitiesOnly();
   }
 
@@ -550,6 +725,34 @@ class LetaxSessionState {
     this.detections = [...this.detections, det];
     this.selectedDetectionId = det.id;
     this.refreshEntitiesOnly();
+
+    const isRegion = det.text === '[MANUAL_REGION]';
+    const shape = isRegion ? '[MANUAL_REGION]' : toCharShape(det.text);
+    const unitDets = this.detections.filter((d) => d.unitId === pageUnit.id && d.id !== det.id);
+    void this.appendEditLog({
+      action: 'manual_box_draw',
+      ...this.docMetaForLog(doc.ingested.meta.id),
+      pageIndex,
+      piiType: det.type,
+      detectors: det.detectors,
+      shape,
+      charLen: isRegion ? 0 : det.text.length,
+      wordCount: isRegion ? 0 : det.text.trim().split(/\s+/).filter(Boolean).length,
+      sanitizedContext: isRegion
+        ? undefined
+        : buildSanitizedContextSnippet(
+            pageUnit,
+            det.start,
+            det.end,
+            unitDets,
+            (d) => this.tagForDetection(d),
+            `<MISSED shape="${shape}" len=${det.text.length}>`,
+          ),
+      boxPct: normalizeBoxToPagePct(box, doc.ingested.pageSizes[pageIndex]),
+      newLabel: customLabel,
+      hitCount: 1,
+    });
+
     return det;
   }
 
@@ -571,20 +774,66 @@ class LetaxSessionState {
     const target = this.detections.find((d) => d.id === id);
     if (!target) return;
     if (target.detector.startsWith('manual:')) {
+      const unit = this.allUnits.find((u) => u.id === target.unitId);
+      const doc = this.docs.find((d) => d.ingested.meta.id === target.docId);
+      const pageIndex = unit?.page ?? 0;
+      void this.appendEditLog({
+        action: 'delete_manual_box',
+        ...this.docMetaForLog(target.docId),
+        pageIndex,
+        piiType: target.type,
+        detectors: target.detectors,
+        shape: target.text === '[MANUAL_REGION]' ? '[MANUAL_REGION]' : toCharShape(target.text),
+        boxPct: normalizeBoxToPagePct(target.manualRect, doc?.ingested.pageSizes[pageIndex]),
+      });
       this.detections = this.detections.filter((d) => d.id !== id);
+      if (this.selectedDetectionId === id) {
+        this.selectedDetectionId = null;
+      }
+      this.refreshEntitiesOnly();
     } else {
-      this.detections = setDetectionStatus(this.detections, id, 'rejected', 'one');
+      this.updateStatus(id, 'rejected', 'one');
+      if (this.selectedDetectionId === id) {
+        this.selectedDetectionId = null;
+      }
     }
-    if (this.selectedDetectionId === id) {
-      this.selectedDetectionId = null;
-    }
-    this.refreshEntitiesOnly();
   }
 
   searchAndRedactAll(query: string, type: PiiType): number {
+    const prevIds = new Set(this.detections.map((d) => d.id));
     const { detections, addedCount } = addSearchRedactions(this.allUnits, this.detections, query, type);
     this.detections = detections;
-    if (addedCount > 0) this.refreshEntitiesOnly();
+    if (addedCount > 0) {
+      this.refreshEntitiesOnly();
+      const addedDets = detections.filter((d) => !prevIds.has(d.id));
+      const shape = toCharShape(query);
+      const contexts: string[] = [];
+      for (const ad of addedDets.slice(0, 3)) {
+        const unit = this.allUnits.find((u) => u.id === ad.unitId);
+        const unitDets = this.detections.filter((d) => d.unitId === ad.unitId && d.id !== ad.id);
+        const snippet = buildSanitizedContextSnippet(
+          unit,
+          ad.start,
+          ad.end,
+          unitDets,
+          (d) => this.tagForDetection(d),
+          `<MISSED shape="${shape}" len=${query.trim().length}>`,
+        );
+        if (snippet) contexts.push(snippet);
+      }
+      const firstDocId = addedDets[0]?.docId;
+      void this.appendEditLog({
+        action: 'search_redact_all',
+        ...this.docMetaForLog(firstDocId),
+        piiType: type,
+        detectors: ['manual:search'],
+        shape,
+        charLen: query.trim().length,
+        wordCount: query.trim().split(/\s+/).filter(Boolean).length,
+        sanitizedContexts: contexts.length > 0 ? contexts : undefined,
+        hitCount: addedCount,
+      });
+    }
     this.statusMessage =
       addedCount > 0 ? `Added ${addedCount} redaction(s) for "${query}".` : `No new unredacted matches for "${query}".`;
     return addedCount;
