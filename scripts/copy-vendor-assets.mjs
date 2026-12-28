@@ -23,8 +23,7 @@ export function stripCdnUrls(code) {
   return code
     .replace(/https?:\/\/(?:cdn|fastly)\.jsdelivr\.net\/[^\s"'`\\)]*/g, './__local_only_cdn_disabled__')
     .replace(/https?:\/\/tessdata\.projectnaptha\.com\/[^\s"'`\\)]*/g, './__local_only_cdn_disabled__')
-    .replace(/https?:\/\/unpkg\.com\/[^\s"'`\\)]*/g, './__local_only_cdn_disabled__')
-    .replace(/https?:\/\/huggingface\.co\/[^\s"'`\\)]*/g, './__local_only_cdn_disabled__');
+    .replace(/https?:\/\/unpkg\.com\/[^\s"'`\\)]*/g, './__local_only_cdn_disabled__');
 }
 
 export function copyVendorAssets(rootDir = ROOT) {
@@ -83,6 +82,25 @@ export function copyVendorAssets(rootDir = ROOT) {
   fs.mkdirSync(zxingDest, { recursive: true });
   if (fs.existsSync(zxingWasmSrc)) {
     fs.copyFileSync(zxingWasmSrc, path.join(zxingDest, 'zxing_reader.wasm'));
+  }
+
+  // 4b. ONNX Runtime Web WASM binaries (vendored locally so no executable WASM is fetched from external CDNs)
+  const ortSrc = path.join(rootDir, 'node_modules', 'onnxruntime-web', 'dist');
+  const ortDest = path.join(vendorRoot, 'ort');
+  fs.mkdirSync(ortDest, { recursive: true });
+  const ortFiles = [
+    'ort-wasm-simd-threaded.jsep.mjs',
+    'ort-wasm-simd-threaded.jsep.wasm',
+    'ort-wasm-simd-threaded.asyncify.mjs',
+    'ort-wasm-simd-threaded.asyncify.wasm',
+    'ort-wasm-simd-threaded.mjs',
+    'ort-wasm-simd-threaded.wasm',
+  ];
+  for (const f of ortFiles) {
+    const p = path.join(ortSrc, f);
+    if (fs.existsSync(p)) {
+      fs.copyFileSync(p, path.join(ortDest, f));
+    }
   }
 
   // 5. Local tessdata folder placeholder (network downloads skipped in offline builds)

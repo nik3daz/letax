@@ -7,6 +7,7 @@
     defaultMode?: 'rendered' | 'raw';
     highlightTags?: boolean;
     emptyText?: string;
+    showModeToggle?: boolean;
   }
 
   let {
@@ -15,6 +16,7 @@
     defaultMode,
     highlightTags = true,
     emptyText = 'Nothing to preview yet.',
+    showModeToggle = true,
   }: Props = $props();
 
   let userMode = $state<'rendered' | 'raw' | null>(null);
@@ -27,22 +29,24 @@
 <div class="md-preview-shell">
   <div class="md-preview-toolbar">
     <span class="md-preview-title">{title}</span>
-    <div class="md-preview-toggle" role="group" aria-label="Preview display mode">
-      <button
-        type="button"
-        class:active={mode === 'rendered'}
-        onclick={() => (userMode = 'rendered')}
-      >
-        Rendered
-      </button>
-      <button
-        type="button"
-        class:active={mode === 'raw'}
-        onclick={() => (userMode = 'raw')}
-      >
-        Raw Markdown
-      </button>
-    </div>
+    {#if showModeToggle}
+      <div class="md-preview-toggle" role="group" aria-label="Preview display mode">
+        <button
+          type="button"
+          class:active={mode === 'rendered'}
+          onclick={() => (userMode = 'rendered')}
+        >
+          Rendered
+        </button>
+        <button
+          type="button"
+          class:active={mode === 'raw'}
+          onclick={() => (userMode = 'raw')}
+        >
+          Raw Markdown
+        </button>
+      </div>
+    {/if}
   </div>
 
   <div class="md-preview-body">

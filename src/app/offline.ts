@@ -19,7 +19,19 @@ export function detectLocalOnlyStatus(): LocalOnlyStatus {
   }
   const cspMeta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
   const cspContent = cspMeta?.getAttribute('content') ?? '';
-  const cspActive = cspContent.includes("default-src 'self'") && !/https?:/i.test(cspContent);
+  const allowedHfHosts = new Set([
+    'https://huggingface.co',
+    'https://*.hf.co',
+    'https://cdn-lfs.huggingface.co',
+    'https://cdn-lfs-us-1.hf.co',
+    'https://cdn-lfs-eu-1.hf.co',
+  ]);
+  const directives = cspContent.split(';').map((d) => d.trim()).filter(Boolean);
+  const onlyAllowedExternal = directives.every((dir) => {
+    const [name, ...vals] = dir.split(/\s+/);
+    return vals.every((tok) => !/^https?:/i.test(tok) || (name.toLowerCase() === 'connect-src' && allowedHfHosts.has(tok.toLowerCase())));
+  });
+  const cspActive = cspContent.includes("default-src 'self'") && onlyAllowedExternal;
   const host = window.location.hostname.toLowerCase();
   const sharedGithubIoOrigin = host.endsWith('.github.io');
 

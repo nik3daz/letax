@@ -8,6 +8,9 @@ export interface NerTierStatus {
   standardCached: boolean;
   maxCached: boolean;
   modelName: string;
+  loading?: boolean;
+  downloadProgress?: number;
+  error?: string;
 }
 
 export interface TextWindow {

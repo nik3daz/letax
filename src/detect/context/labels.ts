@@ -14,7 +14,7 @@ const INLINE_LABEL_RULES: LabelRule[] = [
     type: 'ORG',
   },
   {
-    re: /(?:employee(?:'?s?[ \t]+name)?|taxpayer(?:'?s?[ \t]+name)?|your[ \t]+first[ \t]+name(?:[ \t]+and[ \t]+middle[ \t]+initial)?|last[ \t]+name|spouse(?:'?s?[ \t]+name)?|dependent(?:'?s?[ \t]+name)?|recipient(?:'?s?[ \t]+name)?|preparer(?:'?s?[ \t]+name)?|nom[ \t]+de[ \t]+naissance|nom[ \t]+d['’]usage|nom[ \t]+et[ \t]+pr[eé]nom(?:s)?|pr[eé]nom(?:s)?|nom[ \t]+du[ \t]+salari[eé]|d[eé]clarant[ \t]*[12]|contribuable|titulaire(?:\(s\)|s)?(?:[ \t]+du[ \t]+compte)?|(?<!(?:employer'?s?|payer'?s?|lender'?s?|company|bank|form|account|customer|security|file|state|country|plan|street|city)[ \t]+)(?:\bnom|\bname))(?:[ \t]*:[ \t]*|[ \t]{3,})([^\n;|]{2,60})/gi,
+    re: /(?:(?:employee'?s?[ \t]+name|taxpayer'?s?[ \t]+name|your[ \t]+first[ \t]+name(?:[ \t]+and[ \t]+middle[ \t]+initial)?|last[ \t]+name|spouse'?s?[ \t]+name|dependent'?s?[ \t]+name|recipient'?s?[ \t]+name|preparer'?s?[ \t]+name|nom[ \t]+de[ \t]+naissance|nom[ \t]+d['’]usage|nom[ \t]+et[ \t]+pr[eé]nom(?:s)?|pr[eé]nom(?:s)?|nom[ \t]+du[ \t]+salari[eé]|d[eé]clarant[ \t]*[12]|contribuable|titulaire(?:\(s\)|s)?(?:[ \t]+du[ \t]+compte)?|(?<!(?:employer'?s?|payer'?s?|lender'?s?|company|bank|form|account|customer|security|file|state|country|plan|street|city)[ \t]+)(?:\bnom|\bname))(?:[ \t]*:[ \t]*|[ \t]{3,})|\b(?:employee|taxpayer|spouse|dependent|recipient|preparer)[ \t]*:[ \t]*)([^\n;|]{2,60})/gi,
     type: 'PERSON',
   },
   {
@@ -42,7 +42,7 @@ const CONTEXT_FIELD_RULES: LabelRule[] = [
 ];
 
 const NON_NAME_STOPWORDS =
-  /^(?:none|n\/a|na|tbd|yes|no|oui|non|both|neither|either|single|married|joint|head\s+of\s+household|widow|total|subtotal|montant|amount|wages|salary|salaire|currency|usd|eur|chf|gbp|cad|jpy|reference|notes?|comments?|status|type|date|year|sheet|worksheet|primary|secondary|taxpayer|spouse|dependent|employer|employee|client|french|american|english|impatriation|rental|loss|gross|net|profit|other|declarant\s*\d*|d[eé]clarant\s*\d*|contribuable|name|first\s+name|last\s+name|address|adresse|ssn|ein|itin|ptin|nir|iban|france|united\s+states|irs|direction\s+g[eé]n[eé]rale|imp[oô]ts|r[eé]publique\s+fran[cç]aise|avis\s+d['’]imp[oô]t|form\s+\d+|bulletin\s+de\s+paie)$/i;
+  /^(?:none|n\/a|na|tbd|yes|no|oui|non|both|neither|either|single|married|joint|head\s+of\s+household|widow|total|subtotal|montant|amount|wages|salary|salaire|currency|usd|eur|chf|gbp|cad|jpy|reference|notes?|comments?|status|type|date|year|sheet|worksheet|primary|secondary|taxpayer|spouse|dependent|employer|employee|payer|recipient|client|french|american|english|impatriation|rental|loss|gross|net|profit|other|declarant\s*\d*|d[eé]clarant\s*\d*|contribuable|name|first\s+name|last\s+name|address|adresse|number|numbers|num[eé]ro|num[eé]ros|identification|account|plan|cusip|instructions?|information|summary|statement|description|property|quantity|proceeds|basis|federal|state|local|foreign|ordinary|qualified|capital|gain|covered|noncovered|securities|withheld|withholding|exempt|backup|section|return|document|copy|page|line|box|code|field|value|ssn|ein|itin|ptin|nir|iban|france|united\s+states|irs|direction\s+g[eé]n[eé]rale|imp[oô]ts|r[eé]publique\s+fran[cç]aise|avis\s+d['’]imp[oô]t|form\s+\d+|bulletin\s+de\s+paie)$/i;
 
 const TAX_BOX_PREFIX_RE = /^(?:[1-8][A-Z]{1,3}|155[A-Z]?|204[247]|Box\s+\d+|Line\s+\d+|N\/A\s*[-–—])\b/i;
 

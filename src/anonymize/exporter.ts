@@ -89,7 +89,8 @@ export function anonymizeUnitText(
       fallbackIdx = (unlinkedCounters.get(det.type) ?? 0) + 1;
       unlinkedCounters.set(det.type, fallbackIdx);
     }
-    const tag = formatDetectionTag(det, ent, fallbackIdx);
+    const customLabel = (det as Detection & { customLabel?: string }).customLabel?.trim();
+    const tag = customLabel || formatDetectionTag(det, ent, fallbackIdx);
     const rawVal = det.text.trim();
 
     if ((det.type !== 'ZIP' || opts.preserveZipTag) && rawVal && rawVal !== '[MANUAL_REGION]') {
@@ -101,14 +102,16 @@ export function anonymizeUnitText(
     }
 
     let replacement = tag;
-    if (det.type === 'DOB' && opts.generalizeDobs) {
-      replacement = generalizeDob(rawVal, opts.taxYear, tag).display;
-    } else if (det.type === 'ADDRESS' && opts.generalizeAddresses) {
-      replacement = generalizeAddress(rawVal, tag).display;
-    } else if (det.type === 'ZIP' && !opts.preserveZipTag) {
-      replacement = '[[ZIP_REDACTED]]';
-    } else if (det.type === 'IBAN') {
-      replacement = opts.preserveZipTag ? tag : generalizeIban(rawVal, tag);
+    if (!customLabel) {
+      if (det.type === 'DOB' && opts.generalizeDobs) {
+        replacement = generalizeDob(rawVal, opts.taxYear, tag).display;
+      } else if (det.type === 'ADDRESS' && opts.generalizeAddresses) {
+        replacement = generalizeAddress(rawVal, tag).display;
+      } else if (det.type === 'ZIP' && !opts.preserveZipTag) {
+        replacement = '[[ZIP_REDACTED]]';
+      } else if (det.type === 'IBAN') {
+        replacement = opts.preserveZipTag ? tag : generalizeIban(rawVal, tag);
+      }
     }
 
     result = result.slice(0, det.start) + replacement + result.slice(det.end);

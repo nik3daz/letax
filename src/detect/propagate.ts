@@ -11,6 +11,8 @@ export interface SeedPiiEntry {
 
 const PROPAGATION_STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'from', 'form', 'page', 'line', 'box', 'code', 'date', 'year', 'name',
+  'number', 'numbers', 'identification', 'account', 'payer', 'recipient', 'taxpayer', 'employee', 'employer',
+  'plan', 'cusip', 'summary', 'statement', 'document', 'information', 'copy', 'instructions',
   'total', 'amount', 'wages', 'tips', 'tax', 'income', 'federal', 'state', 'city', 'street', 'avenue',
   'single', 'married', 'joint', 'filing', 'status', 'france', 'paris', 'united', 'states', 'avis',
   'impot', 'impots', 'revenu', 'revenus', 'salaire', 'salaires', 'montant', 'brut', 'net', 'monsieur',

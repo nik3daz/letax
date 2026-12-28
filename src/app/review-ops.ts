@@ -11,6 +11,8 @@ export type StatusScope = 'one' | 'value' | 'type';
 
 export interface ManualBoxDetection extends Detection {
   manualRect?: Rect;
+  /** Optional user-typed override written over the dark box and used in exported text (e.g. `[[REDACTED]]`, `[[TAXPAYER]]`, or custom text). */
+  customLabel?: string;
 }
 
 export function setDetectionStatus(
@@ -56,7 +58,8 @@ export function setDetectionStatus(
 export function createManualBoxDetection(
   unit: TextUnit,
   box: Rect,
-  type: PiiType = 'PERSON',
+  type: PiiType = 'ID_OTHER',
+  customLabel?: string,
 ): ManualBoxDetection {
   const hitTokenIndices = new Set<number>();
   for (const tok of unit.tokens) {
@@ -89,6 +92,7 @@ export function createManualBoxDetection(
         detectors: ['manual:box'],
         status: 'accepted',
         manualRect: box,
+        customLabel: customLabel ?? '[[REDACTED]]',
       };
     }
   }
@@ -106,6 +110,7 @@ export function createManualBoxDetection(
     detectors: ['manual:region'],
     status: 'accepted',
     manualRect: box,
+    customLabel: customLabel ?? '[[REDACTED]]',
   };
 }
 

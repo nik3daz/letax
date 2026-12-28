@@ -285,8 +285,8 @@ export async function buildRedactedPdf(params: {
   const { rawBytes, ingested, detections, tagForDetection, options = {} } = params;
   const dpi = options.dpi ?? 150;
   const scale = dpi / 72;
-  const paddingPt = options.paddingPt ?? 2.5;
-  const normalizeWidths = options.normalizeNameBoxWidths ?? true;
+  const paddingPt = options.paddingPt ?? 2.0;
+  const normalizeWidths = options.normalizeNameBoxWidths ?? false;
   const burnLabels = options.burnLabels ?? true;
 
   const outPdf = await PDFDocument.create();

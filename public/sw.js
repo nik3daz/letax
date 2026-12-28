@@ -1,4 +1,4 @@
-const CACHE_NAME = 'letax-static-v2';
+const CACHE_NAME = 'letax-static-v3';
 
 const PRECACHE_URLS = [
   './',
@@ -26,15 +26,10 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       const keys = await caches.keys();
-      const staleKeys = keys.filter((k) => k !== CACHE_NAME);
+      // Only purge older letax-static-* app caches — NEVER delete transformers-cache (cached ONNX AI weights)!
+      const staleKeys = keys.filter((k) => k.startsWith('letax-static-') && k !== CACHE_NAME);
       await Promise.all(staleKeys.map((k) => caches.delete(k)));
       await self.clients.claim();
-      if (staleKeys.length > 0) {
-        const winClients = await self.clients.matchAll({ type: 'window' });
-        for (const client of winClients) {
-          client.navigate(client.url).catch(() => undefined);
-        }
-      }
     })(),
   );
 });
@@ -44,8 +39,16 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // Enforce strict same-origin policy inside the service worker as well.
+  // Allow static GET downloads of ONNX model weights from HuggingFace (cached by Transformers.js),
+  // while blocking all other external origins.
   if (url.origin !== self.location.origin) {
+    const isHfModelHost =
+      url.hostname === 'huggingface.co' ||
+      url.hostname.endsWith('.hf.co') ||
+      url.hostname.endsWith('.huggingface.co');
+    if (isHfModelHost) {
+      return;
+    }
     event.respondWith(Response.error());
     return;
   }

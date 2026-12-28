@@ -47,6 +47,18 @@ const ALLOWED_URL_PREFIXES = [
   'http://www.irs.gov/',
   'https://www.irs.gov/',
   'https://www.impots.gouv.fr/',
+  // Static HuggingFace model weight downloads (read-only ONNX weights cached in browser; zero document data sent)
+  'https://huggingface.co',
+  'https://cdn-lfs.huggingface.co',
+  'https://cdn-lfs-us-1.hf.co',
+  'https://cdn-lfs-eu-1.hf.co',
+  'https://*.hf.co',
+  'https://hf.co',
+  'https://github.com/huggingface/',
+  'https://onnxruntime.ai/',
+  'https://web.dev/cross-origin-isolation-guide/',
+  'https://developer.mozilla.org/en-US/docs/',
+  'https://gist.github.com/hollance/',
   'http://localhost',
   'https://localhost',
   'http://127.0.0.1',
@@ -59,7 +71,6 @@ const FORBIDDEN_SUBSTRINGS = [
   'esm.run',
   'esm.sh',
   'tessdata.projectnaptha.com',
-  'huggingface.co',
   'google-analytics.com',
   'googletagmanager.com',
   'sentry.io',
@@ -104,8 +115,24 @@ export function validateIndexCsp(html) {
       errors.push(`CSP is missing required directive fragment: ${req}`);
     }
   }
-  if (/https?:/i.test(csp)) {
-    errors.push(`CSP must not allow external http:/https: origins, got: ${csp}`);
+  // Allow external https: origins ONLY inside connect-src and ONLY for static HuggingFace model-weight hosts
+  const directives = csp.split(';').map((d) => d.trim()).filter(Boolean);
+  const allowedConnectHosts = new Set([
+    'https://huggingface.co',
+    'https://*.hf.co',
+    'https://cdn-lfs.huggingface.co',
+    'https://cdn-lfs-us-1.hf.co',
+    'https://cdn-lfs-eu-1.hf.co',
+  ]);
+  for (const dir of directives) {
+    const tokens = dir.split(/\s+/);
+    const name = tokens[0]?.toLowerCase();
+    for (const tok of tokens.slice(1)) {
+      if (!/^https?:/i.test(tok)) continue;
+      if (name !== 'connect-src' || !allowedConnectHosts.has(tok.toLowerCase())) {
+        errors.push(`CSP disallows external origin "${tok}" in directive "${name}"`);
+      }
+    }
   }
   return errors;
 }

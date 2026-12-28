@@ -19,6 +19,7 @@
     "check:urls": "node scripts/check-no-external-urls.mjs dist"
   },
   "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
     "comlink": "^4.4.1",
     "dexie": "^4.0.8",
     "hash-wasm": "^4.11.0",

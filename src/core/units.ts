@@ -1,3 +1,4 @@
+import { segmentPageIntoReadingBlocks } from './layout';
 import type { Rect, TextUnit, Token, TokenSource } from './types';
 
 export interface RawWord {
@@ -7,8 +8,10 @@ export interface RawWord {
 }
 
 /**
- * Group words into lines (by vertical overlap), sort in reading order and
- * build a TextUnit with a char → token map.
+ * Group words into reading-order blocks & lines (using 2D XY-cut column segmentation
+ * so independent multi-column address/header blocks never interleave, while key-value
+ * and financial numeric tables stay aligned row-by-row) and build a TextUnit with a
+ * char -> token map.
  */
 export function buildUnitFromWords(
   id: string,
@@ -17,17 +20,8 @@ export function buildUnitFromWords(
   words: RawWord[],
   kind: TextUnit['kind'] = 'page',
 ): TextUnit {
-  const clean = words.filter((w) => w.text.trim().length > 0);
-  // Sort by vertical center then x.
-  const sorted = [...clean].sort((a, b) => cy(a.bbox) - cy(b.bbox) || a.bbox.x - b.bbox.x);
-
-  const lines: RawWord[][] = [];
-  for (const w of sorted) {
-    const last = lines[lines.length - 1];
-    if (last && sameLine(last, w)) last.push(w);
-    else lines.push([w]);
-  }
-  for (const l of lines) l.sort((a, b) => a.bbox.x - b.bbox.x);
+  const blocks = segmentPageIntoReadingBlocks(words);
+  const lines = blocks.flatMap((block) => block.map((ln) => ln.words));
 
   const tokens: Token[] = [];
   const parts: string[] = [];
@@ -78,35 +72,53 @@ export function buildUnitFromString(
   };
 }
 
-/** Bounding rects (one per token, merged per line) covering [start, end) in unit text. */
+/**
+ * Bounding rects (one per token, sliced proportionally when matching a sub-token span,
+ * then merged per visual line) covering [start, end) in unit text.
+ */
 export function rectsForSpan(unit: TextUnit, start: number, end: number): Rect[] {
-  const seen = new Set<number>();
-  for (let i = start; i < end && i < unit.charToToken.length; i++) {
+  const clampedStart = Math.max(0, start);
+  const clampedEnd = Math.min(unit.charToToken.length, end);
+  if (clampedEnd <= clampedStart) return [];
+
+  // Track exact covered character range [firstChar, lastCharExclusive) per token index
+  const tokenRanges = new Map<number, { hitStart: number; hitEnd: number }>();
+  for (let i = clampedStart; i < clampedEnd; i++) {
     const t = unit.charToToken[i];
-    if (t >= 0) seen.add(t);
+    if (t < 0) continue;
+    const prev = tokenRanges.get(t);
+    if (!prev) tokenRanges.set(t, { hitStart: i, hitEnd: i + 1 });
+    else prev.hitEnd = i + 1;
   }
+
   const byLine = new Map<number, Rect>();
-  for (const ti of seen) {
+  for (const [ti, range] of tokenRanges.entries()) {
     const tok = unit.tokens[ti];
     if (!tok?.bbox) continue;
-    const r = byLine.get(tok.line);
-    byLine.set(tok.line, r ? union(r, tok.bbox) : { ...tok.bbox });
+
+    // Find the token's full character bounds in unit.charToToken to slice partial-token matches accurately
+    let tokStart = range.hitStart;
+    while (tokStart > 0 && unit.charToToken[tokStart - 1] === ti) tokStart--;
+    let tokEnd = range.hitEnd;
+    while (tokEnd < unit.charToToken.length && unit.charToToken[tokEnd] === ti) tokEnd++;
+
+    const tokLen = Math.max(1, tokEnd - tokStart);
+    let rect: Rect = { ...tok.bbox };
+    if (range.hitStart > tokStart || range.hitEnd < tokEnd) {
+      const f0 = (range.hitStart - tokStart) / tokLen;
+      const f1 = (range.hitEnd - tokStart) / tokLen;
+      rect = {
+        x: tok.bbox.x + tok.bbox.w * f0,
+        y: tok.bbox.y,
+        w: Math.max(2, tok.bbox.w * (f1 - f0)),
+        h: tok.bbox.h,
+      };
+    }
+
+    const existing = byLine.get(tok.line);
+    byLine.set(tok.line, existing ? union(existing, rect) : rect);
   }
   return [...byLine.values()];
-}
-
-function cy(r: Rect) {
-  return r.y + r.h / 2;
-}
-
-function sameLine(line: RawWord[], w: RawWord): boolean {
-  const ref = line[0].bbox;
-  const minH = Math.min(ref.h, w.bbox.h);
-  const maxH = Math.max(ref.h, w.bbox.h);
-  // Prevent tall non-text glyphs (e.g. 2D-DOC barcode font blocks) from merging multiple adjacent text lines
-  if (maxH > minH * 2.5) return false;
-  const overlap = Math.min(ref.y + ref.h, w.bbox.y + w.bbox.h) - Math.max(ref.y, w.bbox.y);
-  return overlap > minH * 0.5 && Math.abs(cy(ref) - cy(w.bbox)) <= maxH * 0.65;
 }
 
 export function union(a: Rect, b: Rect): Rect {

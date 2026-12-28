@@ -5,9 +5,11 @@ import {
   type SessionEntity,
 } from '../anonymize/entities';
 import { buildAnonymizedExport, type AnonymizedExportBundle } from '../anonymize/exporter';
-import type { Detection, DetectionStatus, PiiType, Rect, Role, TextUnit } from '../core/types';
+import type { Detection, DetectionStatus, Match, PiiType, Rect, Role, TextUnit } from '../core/types';
 import { runDetectionEnsemble } from '../detect/ensemble';
+import type { NerTierStatus } from '../detect/ner';
 import type { SeedPiiEntry } from '../detect/propagate';
+import { getNerWorker } from '../workers/client';
 import { ingestImageBytes } from '../ingest/image';
 import { ingestPdfBytes } from '../ingest/pdf';
 import { generateSyntheticDemoPacket } from '../ingest/synthetic-demo';
@@ -46,6 +48,7 @@ export type ActiveTab = 'intake' | 'review' | 'export' | 'restore' | 'reidentify
 
 class LetaxSessionState {
   activeTab = $state<ActiveTab>('intake');
+  debugMode = $state<boolean>(false);
   reviewSubView = $state<'viewer' | 'entities'>('viewer');
   preparerName = $state<string>('Preparer 1');
   taxYear = $state<number>(2025);
@@ -57,6 +60,23 @@ class LetaxSessionState {
   roundAmounts = $state<boolean>(false);
   paranoidMode = $state<boolean>(false);
   allowStripMacros = $state<boolean>(false);
+
+  // Layer 1b: Simple Client-First Seeding (plain-English optional fields for non-technical users)
+  quickClientNames = $state<string>('');
+  quickAddresses = $state<string>('');
+  quickExtraWords = $state<string>('');
+
+  // Layer 3: Real in-browser ONNX PII NER state
+  nerStatus = $state<NerTierStatus>({
+    activeTier: 'lite',
+    standardCached: false,
+    maxCached: false,
+    modelName: 'Rules + Local Contextual',
+    loading: false,
+    downloadProgress: 0,
+  });
+  nerScanning = $state<boolean>(false);
+  extraNerMatchesByUnit = $state<Map<string, Match[]>>(new Map());
 
   docs = $state<LoadedSessionDoc[]>([]);
   selectedDocId = $state<string | null>(null);
@@ -135,6 +155,28 @@ class LetaxSessionState {
     checkPacketTaxYears(this.exportBundle.sections, this.taxYear),
   );
 
+  manualSeeds = $derived.by<SeedPiiEntry[]>(() => {
+    const seeds: SeedPiiEntry[] = [];
+    const splitItems = (raw: string) =>
+      raw
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2);
+
+    for (const name of splitItems(this.quickClientNames)) {
+      seeds.push({ value: name, type: 'PERSON', detector: 'client:seed' });
+    }
+    for (const addr of splitItems(this.quickAddresses)) {
+      seeds.push({ value: addr, type: 'ADDRESS', detector: 'client:seed' });
+    }
+    for (const extra of splitItems(this.quickExtraWords)) {
+      seeds.push({ value: extra, type: 'ID_OTHER', detector: 'client:seed' });
+    }
+    return seeds;
+  });
+
+  allSeeds = $derived<SeedPiiEntry[]>([...this.vaultSeeds, ...this.manualSeeds]);
+
   verificationReport = $derived<TextVerificationReport>(
     verifyAnonymizedText(
       this.exportBundle.markdown,
@@ -142,7 +184,7 @@ class LetaxSessionState {
         const doc = this.docs.find((x) => x.ingested.meta.id === d.docId);
         return doc?.ingested.meta.kind !== 'xlsx';
       }),
-      this.vaultSeeds.map((s) => s.value),
+      this.allSeeds.map((s) => s.value),
     ),
   );
 
@@ -160,17 +202,99 @@ class LetaxSessionState {
   });
 
   tagForDetection(det: Detection): string {
+    const custom = (det as ManualBoxDetection).customLabel?.trim();
+    if (custom) return custom;
     return formatDetectionTag(det, this.detToEntity.get(det.id));
+  }
+
+  async initAiRedactor(): Promise<void> {
+    if (typeof window === 'undefined') return;
+    const worker = getNerWorker();
+    const ortWasmPath = new URL('./vendor/ort/', window.location.href).toString();
+    this.nerStatus = { ...this.nerStatus, loading: true };
+
+    const pollId = window.setInterval(async () => {
+      try {
+        const st = await worker.getStatus();
+        this.nerStatus = st;
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 600);
+
+    try {
+      const finalStatus = await worker.warmBackgroundStandardTier(ortWasmPath);
+      this.nerStatus = finalStatus;
+      if (finalStatus.activeTier === 'standard' && this.docs.length > 0) {
+        await this.runOnnxNerOnCurrentDocs();
+      }
+    } catch {
+      // Graceful fallback to deterministic rules
+    } finally {
+      window.clearInterval(pollId);
+    }
+  }
+
+  async runOnnxNerOnCurrentDocs(): Promise<void> {
+    if (this.nerStatus.activeTier !== 'standard') return;
+    const pageUnits = this.allUnits.filter(
+      (u) => u.kind === 'page' && u.text.trim().length > 0 && !this.extraNerMatchesByUnit.has(u.id),
+    );
+    if (pageUnits.length === 0) return;
+
+    this.nerScanning = true;
+    try {
+      const worker = getNerWorker();
+      const res = await worker.inferUnits(pageUnits.map((u) => ({ id: u.id, text: u.text })));
+      const nextMap = new Map(this.extraNerMatchesByUnit);
+      for (const r of res) {
+        nextMap.set(r.unitId, r.matches);
+      }
+      this.extraNerMatchesByUnit = nextMap;
+      this.recomputeDetectionsAndEntities();
+    } catch {
+      // Keep deterministic detections intact if worker inference fails
+    } finally {
+      this.nerScanning = false;
+    }
+  }
+
+  applyQuickClientSeeds(): void {
+    if (this.docs.length > 0) {
+      this.recomputeDetectionsAndEntities();
+      this.statusMessage = `Updated redactions across ${this.docs.length} document(s).`;
+    }
   }
 
   recomputeDetectionsAndEntities(): void {
     const units = this.docs.flatMap((d) => d.ingested.units);
-    const autoDets = runDetectionEnsemble(units, {
+    // Preserve custom labels and manual/rejected status on existing auto detections by matching key
+    const prevRejectedKeys = new Set(
+      this.detections
+        .filter((d) => d.status === 'rejected' && !d.detector.startsWith('manual:'))
+        .map((d) => `${d.unitId}:${d.start}:${d.end}`),
+    );
+    const prevCustomLabels = new Map(
+      this.detections
+        .filter((d) => d.customLabel && !d.detector.startsWith('manual:'))
+        .map((d) => [`${d.unitId}:${d.start}:${d.end}`, d.customLabel!]),
+    );
+
+    const autoDets: ManualBoxDetection[] = runDetectionEnsemble(units, {
       enablePropagation: true,
       paranoidMode: this.paranoidMode,
-      seeds: this.vaultSeeds,
+      seeds: this.allSeeds,
+      extraMatchesByUnit: this.extraNerMatchesByUnit,
+    }).map((d) => {
+      const k = `${d.unitId}:${d.start}:${d.end}`;
+      return {
+        ...d,
+        status: prevRejectedKeys.has(k) ? 'rejected' : d.status,
+        customLabel: prevCustomLabels.get(k),
+      };
     });
-    // Preserve manual boxes AND barcode detections across re-runs
+
+    // Preserve manual boxes, manual searches, AND barcode detections across re-runs
     const preservedDets = this.detections.filter(
       (d) =>
         (d.detector.startsWith('manual:') || d.detector.startsWith('barcode:')) &&
@@ -326,12 +450,22 @@ class LetaxSessionState {
         current: total,
         total,
         fileName: `${this.docs.length} file(s)`,
-        stage: 'Detecting PII & grouping cross-document entities',
+        stage:
+          this.nerStatus.activeTier === 'standard'
+            ? 'Running local AI privacy check'
+            : 'Scanning for sensitive info',
       };
-      this.statusMessage = `Scanning ${this.docs.length} document(s) for PII & entities…`;
+      this.statusMessage =
+        this.nerStatus.activeTier === 'standard'
+          ? `Running local AI privacy scan on ${this.docs.length} document(s)…`
+          : `Scanning ${this.docs.length} document(s) for sensitive info…`;
       await this.yieldPaint();
 
-      this.recomputeDetectionsAndEntities();
+      if (this.nerStatus.activeTier === 'standard') {
+        await this.runOnnxNerOnCurrentDocs();
+      } else {
+        this.recomputeDetectionsAndEntities();
+      }
       const vStatus = await defaultVault.getStatus().catch(() => ({ unlocked: false }));
       if (vStatus.unlocked) {
         this.crossClientAlerts = await defaultVault
@@ -407,14 +541,43 @@ class LetaxSessionState {
     this.refreshEntitiesOnly();
   }
 
-  drawManualBox(pageIndex: number, box: Rect, type: PiiType): void {
+  drawManualBox(pageIndex: number, box: Rect, type: PiiType = 'ID_OTHER', customLabel = '[[REDACTED]]'): ManualBoxDetection | null {
     const doc = this.selectedDoc;
-    if (!doc) return;
+    if (!doc) return null;
     const pageUnit = doc.ingested.units.find((u) => u.kind === 'page' && u.page === pageIndex);
-    if (!pageUnit) return;
-    const det = createManualBoxDetection(pageUnit, box, type);
+    if (!pageUnit) return null;
+    const det = createManualBoxDetection(pageUnit, box, type, customLabel);
     this.detections = [...this.detections, det];
     this.selectedDetectionId = det.id;
+    this.refreshEntitiesOnly();
+    return det;
+  }
+
+  updateDetectionCustomLabel(id: string, customLabel: string): void {
+    const trimmed = customLabel.trim();
+    this.detections = this.detections.map((d) =>
+      d.id === id ? { ...d, customLabel: trimmed || undefined } : d,
+    );
+    this.refreshEntitiesOnly();
+  }
+
+  updateManualBoxRect(id: string, rect: Rect): void {
+    this.detections = this.detections.map((d) =>
+      d.id === id ? { ...d, manualRect: rect } : d,
+    );
+  }
+
+  removeDetection(id: string): void {
+    const target = this.detections.find((d) => d.id === id);
+    if (!target) return;
+    if (target.detector.startsWith('manual:')) {
+      this.detections = this.detections.filter((d) => d.id !== id);
+    } else {
+      this.detections = setDetectionStatus(this.detections, id, 'rejected', 'one');
+    }
+    if (this.selectedDetectionId === id) {
+      this.selectedDetectionId = null;
+    }
     this.refreshEntitiesOnly();
   }
 
@@ -461,7 +624,11 @@ class LetaxSessionState {
     this.selectedPage = 0;
     this.detections = [];
     this.entities = [];
+    this.extraNerMatchesByUnit = new Map();
     this.selectedDetectionId = null;
+    this.quickClientNames = '';
+    this.quickAddresses = '';
+    this.quickExtraWords = '';
     this.leadSheetAnon = null;
     this.priorYearXlsxBytes = null;
     this.priorYearFileName = '';

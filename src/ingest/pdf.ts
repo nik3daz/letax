@@ -78,22 +78,41 @@ function isInsidePage(rect: Rect, pageWidth: number, pageHeight: number): boolea
   return true;
 }
 
+function charWidthWeight(ch: string): number {
+  if (ch === ' ' || ch === '\t') return 0.28;
+  if (/[iIl1.,:;'"!|]/.test(ch)) return 0.32;
+  if (/[tfjrk()[\]/-]/.test(ch)) return 0.44;
+  if (/[MW@#%&]/.test(ch)) return 0.90;
+  if (/[A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ]/.test(ch)) return 0.72;
+  return 0.59;
+}
+
+function measureProportionalOffsets(text: string): number[] {
+  const cum = new Array<number>(text.length + 1);
+  cum[0] = 0;
+  for (let i = 0; i < text.length; i++) {
+    cum[i + 1] = cum[i] + charWidthWeight(text[i]);
+  }
+  return cum;
+}
+
 function splitItemIntoWords(text: string, itemRect: Rect, source: 'native' | 'form'): RawWord[] {
-  const totalLen = text.length;
-  if (totalLen === 0) return [];
+  if (text.length === 0) return [];
+  const cum = measureProportionalOffsets(text);
+  const totalW = cum[text.length] || 1;
   const words: RawWord[] = [];
   const re = /\S+/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     const word = m[0];
-    const startFrac = m.index / totalLen;
-    const widthFrac = word.length / totalLen;
+    const startFrac = cum[m.index] / totalW;
+    const endFrac = cum[m.index + word.length] / totalW;
     words.push({
       text: word,
       bbox: {
         x: itemRect.x + itemRect.w * startFrac,
         y: itemRect.y,
-        w: Math.max(1, itemRect.w * widthFrac),
+        w: Math.max(1, itemRect.w * (endFrac - startFrac)),
         h: itemRect.h,
       },
       source,
@@ -170,11 +189,12 @@ export async function ingestPdfBytes(
           continue;
         }
 
+        // PDF baseline is tx[5]; visual glyphs rise ~0.86*fontH above baseline and descend ~0.24*fontH below
         const rect: Rect = {
           x: tx[4],
-          y: tx[5] - fontH,
+          y: tx[5] - fontH * 0.86,
           w,
-          h: fontH,
+          h: fontH * 1.10,
         };
 
         // Visibility filter: drop off-page clipped text
@@ -251,15 +271,21 @@ export async function ingestPdfBytes(
         );
       }
 
-      // Optional OCR & 2D-Doc/QR barcode pass
+      // Optional OCR & 2D-Doc/QR barcode pass:
+      // Skip expensive full-page Tesseract OCR on crisp digital PDF pages (>= 15 native words) unless a custom
+      // ocrEngine was explicitly provided (tests) or the page looks scanned; still run fast barcode scan on page 1.
       let finalWords = nativeWords;
       const shouldTryOcr = options.runOcr ?? true;
-      if (shouldTryOcr) {
+      const looksScanned = nativeWords.length < 15;
+      const needsOcr = shouldTryOcr && (looksScanned || Boolean(options.ocrEngine));
+      const needsBarcodeScan = shouldTryOcr && (p === 1 || looksScanned);
+
+      if (needsOcr || needsBarcodeScan) {
         const engine = options.ocrEngine ?? defaultOcrEngine;
         const langs = options.ocrLangs ?? ['eng', 'fra'];
         const dpi = options.ocrDpi ?? 150;
-        const avail = await engine.checkAvailable(langs);
-        if (!avail.available && p === 1) {
+        const avail = needsOcr ? await engine.checkAvailable(langs) : { available: false, missingLangs: [] as OcrLang[] };
+        if (needsOcr && !avail.available && p === 1) {
           ocrWarnings.push(
             `Local OCR language data (${avail.missingLangs.join(', ')}) not installed; extracted native PDF + AcroForm text.`,
           );
@@ -278,25 +304,27 @@ export async function ingestPdfBytes(
           if (ctx) {
             await page.render({ canvasContext: ctx as unknown as CanvasRenderingContext2D, viewport: ocrVp }).promise;
             // Scan page bitmap for QR / French 2D-Doc barcodes locally via zxing-wasm
-            try {
-              const imgData = (ctx as CanvasRenderingContext2D).getImageData(
-                0,
-                0,
-                canvas.width,
-                canvas.height,
-              );
-              const bcs = await detectBarcodesInRgba(
-                { data: imgData.data, width: canvas.width, height: canvas.height },
-                dpi,
-              );
-              for (const bc of bcs) {
-                barcodeRegions.push({ ...bc, page: pageIndex });
+            if (needsBarcodeScan) {
+              try {
+                const imgData = (ctx as CanvasRenderingContext2D).getImageData(
+                  0,
+                  0,
+                  canvas.width,
+                  canvas.height,
+                );
+                const bcs = await detectBarcodesInRgba(
+                  { data: imgData.data, width: canvas.width, height: canvas.height },
+                  dpi,
+                );
+                for (const bc of bcs) {
+                  barcodeRegions.push({ ...bc, page: pageIndex });
+                }
+              } catch {
+                // Ignore canvas readback failure in restricted environments
               }
-            } catch {
-              // Ignore canvas readback failure in restricted environments
             }
 
-            if (avail.available) {
+            if (needsOcr && avail.available) {
               const ocrRes = await engine.recognize(canvas, langs, dpi);
               if (ocrRes.warning && p === 1) ocrWarnings.push(ocrRes.warning);
               if (ocrRes.words.length > 0) {
@@ -344,11 +372,16 @@ export async function renderPdfPageToCanvas(
   const pdfDoc = await task.promise;
   try {
     const page = await pdfDoc.getPage(pageIndex + 1);
-    const viewport = page.getViewport({ scale });
-    canvas.width = Math.ceil(viewport.width);
-    canvas.height = Math.ceil(viewport.height);
+    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    const viewport = page.getViewport({ scale: scale * dpr });
+    const cssVp = page.getViewport({ scale });
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+    canvas.style.width = `${cssVp.width}px`;
+    canvas.style.height = `${cssVp.height}px`;
     const ctx = canvas.getContext('2d');
     if (ctx) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
       await page.render({ canvasContext: ctx, viewport }).promise;
     }
     const baseVp = page.getViewport({ scale: 1 });

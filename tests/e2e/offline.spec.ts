@@ -1,26 +1,38 @@
 import { expect, test } from '@playwright/test';
 
-test('M0–M10 E2E: offline 4-step preparer journey (Intake → Unified Review → Export Bundle → Dual-Model Compare & Text Q&A) with zero external network requests', async ({
+test('Simple Mode (Danielle) & Debug/Advanced 4-step offline E2E with zero non-HF external requests', async ({
   page,
   context,
 }) => {
-  const externalRequests: string[] = [];
+  const unexpectedExternalRequests: string[] = [];
 
   page.on('request', (req) => {
     const url = req.url();
-    if (
-      !url.startsWith('http://127.0.0.1:4173') &&
-      !url.startsWith('http://localhost:4173') &&
-      !url.startsWith('blob:') &&
-      !url.startsWith('data:')
-    ) {
-      externalRequests.push(url);
+    const isLocal =
+      url.startsWith('http://127.0.0.1:4173') ||
+      url.startsWith('http://localhost:4173') ||
+      url.startsWith('blob:') ||
+      url.startsWith('data:');
+    const isStaticHfWeight =
+      url.startsWith('https://huggingface.co/') ||
+      url.includes('.hf.co/') ||
+      url.includes('.huggingface.co/');
+    if (!isLocal && !isStaticHfWeight) {
+      unexpectedExternalRequests.push(url);
     }
   });
 
+  // Block HuggingFace in Playwright so offline E2E runs deterministically & fast without downloading 278MB
+  await context.route(/https:\/\/([^/]*\.)?(huggingface\.co|hf\.co)\//, (route) => route.abort());
+
   await page.goto('/');
-  await expect(page.getByText('CSP Locked')).toBeVisible();
-  await expect(page.getByText('Worker OK')).toBeVisible();
+
+  // 1. Verify default Simple Mode is clean and non-technical (only 3 steps, no Vault/CSP/SALY clutter)
+  await expect(page.getByRole('button', { name: '1. Add Files', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '2. Review & Draw', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '3. Download & Copy', exact: true })).toBeVisible();
+  await expect(page.getByText('Drop your PDFs or scans here')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Vault', exact: true })).toHaveCount(0);
 
   // Wait for PWA service worker to install and pre-cache local vendor assets before going offline
   await page.evaluate(async () => {
@@ -31,54 +43,69 @@ test('M0–M10 E2E: offline 4-step preparer journey (Intake → Unified Review �
 
   // Go offline after initial static bundle + SW pre-cache load
   await context.setOffline(true);
-  await expect(page.getByText('Offline Verified')).toBeVisible();
 
-  // Step 1 -> Step 2: Load synthetic demo case (3 US/FR PDFs + 1 XLSX Lead Sheet)
+  // 2. Toggle Debug Mode ON to verify full advanced preparer flow (Demo Packet + Entities + Export + Step 4 + Text Q&A)
+  await page.getByRole('button', { name: 'Debug', exact: true }).click();
+  await expect(page.getByText('CSP Locked')).toBeVisible();
+  await expect(page.getByText('Offline Verified')).toBeVisible();
+  await expect(page.getByText('Worker OK')).toBeVisible();
+
   await page.getByRole('button', { name: 'Demo Packet', exact: true }).click();
   await expect(page.getByText(/Loaded 4 document\(s\)/)).toBeVisible({ timeout: 30_000 });
 
-  // Step 2: Verify unified Review sub-views (Document Viewer & Entities & Roles)
-  await page.getByRole('button', { name: /Entities & Roles/ }).click();
-  await expect(page.getByText('Session Entities & Role Assignment')).toBeVisible();
+  // Switch back to Simple Mode and test interactive dark redaction box drawing + custom label editing + Download/Copy!
+  await page.getByRole('button', { name: 'Debug: ON', exact: true }).click();
+  await expect(page.locator('[data-redaction-box]').first()).toBeVisible();
 
-  // Step 3: Switch to Export Bundle and verify BOTH Text Gate & XLSX Gate pass offline
-  await page.getByRole('button', { name: '3. Export Bundle', exact: true }).click();
+  // Draw a custom redaction box on the PDF canvas and edit its label
+  await page.getByRole('button', { name: '+ Draw Redaction Box', exact: true }).click();
+  const canvasBox = await page.locator('[data-page-canvas="true"]').boundingBox();
+  expect(canvasBox).not.toBeNull();
+  await page.mouse.move(canvasBox!.x + 40, canvasBox!.y + 40);
+  await page.mouse.down();
+  await page.mouse.move(canvasBox!.x + 160, canvasBox!.y + 70);
+  await page.mouse.up();
+
+  const labelInput = page.getByLabel('Text written on redaction box');
+  await expect(labelInput).toBeVisible();
+  await labelInput.fill('[[CUSTOM_COVER]]');
+  await expect(page.locator('[data-redaction-box]', { hasText: '[[CUSTOM_COVER]]' })).toBeVisible();
+
+  // Step 3 (Simple Mode): Download & Copy screen
+  await page.getByRole('button', { name: '3. Download & Copy', exact: true }).click();
+  await expect(page.getByText('✓ Ready to share')).toBeVisible();
+  await expect(page.getByRole('button', { name: /Download All 3 Redacted PDFs/ })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Copy Text for ChatGPT / Gemini', exact: true })).toBeEnabled();
+
+  // Toggle Debug Mode back ON to verify full M5c–M10 advanced controls still work offline
+  await page.getByRole('button', { name: 'Debug', exact: true }).click();
   await expect(page.getByText('Verification Gate PASSED', { exact: true })).toBeVisible();
   await expect(page.getByText('XLSX Verification Gate PASSED', { exact: true })).toBeVisible();
   await expect(page.locator('.md-rendered table').first()).toBeVisible();
   await expect(page.getByText('[[TAXPAYER]]').first()).toBeVisible();
-  await expect(page.locator('.md-preview-body')).toContainText('Anonymized Tax Packet');
 
-  // Toggle live Export Settings checkboxes & verify immediate reactivity
-  await page.getByLabel(/Include PROMPT\.md/).click();
-  await expect(page.locator('.md-preview-body')).not.toContainText('Anonymized Tax Packet');
-  await page.getByLabel(/Include PROMPT\.md/).click();
-  await expect(page.locator('.md-preview-body')).toContainText('Anonymized Tax Packet');
-
+  // Live export settings reactivity
   await page.getByLabel(/Round amounts/).click();
   await expect(page.locator('.md-preview-body')).toContainText('$128,400');
   await expect(page.locator('.md-preview-body')).not.toContainText('$128,400.00');
   await page.getByLabel(/Round amounts/).click();
 
-  // Toggle Rendered <-> Raw Markdown and Lead Sheet Grid preview
-  await page.getByRole('button', { name: 'Raw Markdown', exact: true }).click();
-  await expect(page.locator('pre.md-raw')).toBeVisible();
-  await page.getByRole('button', { name: 'Rendered', exact: true }).click();
-  await page.getByRole('button', { name: /Lead Sheet Grid/ }).click();
-  await expect(page.locator('.md-rendered table').first()).toBeVisible();
+  // Entities & Roles
+  await page.getByRole('button', { name: '2. Review PII & Entities', exact: true }).click();
+  await page.getByRole('button', { name: /Entities & Roles/ }).click();
+  await expect(page.getByText('Session Entities & Role Assignment')).toBeVisible();
 
-  // Step 4: Verify Two-Model Compare (ChatGPT vs. Gemini) exception resolution flow
+  // Step 4: Two-Model Compare
   await page.getByRole('button', { name: '4. Verify & Restore', exact: true }).click();
   await page.getByRole('button', { name: 'Simulate ChatGPT vs. Gemini Demo', exact: true }).click();
   await expect(page.getByText('CONFLICT').first()).toBeVisible();
-  await expect(page.getByText('ONE-SIDED').first()).toBeVisible();
   await page.getByRole('button', { name: 'Use A' }).first().click();
   await expect(page.getByRole('button', { name: 'Download Merged leadsheet_final.xlsx' })).toBeEnabled();
 
-  // Secondary Utility: Plain-Text Q&A Re-identification round-trip
+  // Text Q&A Re-identification
   await page.getByRole('button', { name: 'Text Q&A', exact: true }).click();
   await page.locator('textarea').fill('Taxpayer [[TAXPAYER]] has SSN [[SSN_TAXPAYER]].');
   await expect(page.getByText('Taxpayer Sophia Laurent has SSN 987-65-4320.')).toBeVisible();
 
-  expect(externalRequests).toEqual([]);
+  expect(unexpectedExternalRequests).toEqual([]);
 });

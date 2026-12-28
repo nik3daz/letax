@@ -10,11 +10,10 @@
   import VerifyRestorePanel from './app/components/VerifyRestorePanel.svelte';
   import { detectLocalOnlyStatus, type LocalOnlyStatus } from './app/offline';
   import { session, type ActiveTab } from './app/state.svelte';
-  import { getNerWorker, getPipelineWorker } from './workers/client';
+  import { getPipelineWorker } from './workers/client';
 
   let status = $state<LocalOnlyStatus>(detectLocalOnlyStatus());
   let workerReady = $state(false);
-  let nerTierLabel = $state('Lite');
   let dragOver = $state(false);
   let passwordInput = $state('');
   let fileInputEl = $state<HTMLInputElement | null>(null);
@@ -55,12 +54,8 @@
         workerReady = false;
       });
 
-    getNerWorker()
-      .warmBackgroundStandardTier()
-      .then((st) => {
-        nerTierLabel = st.activeTier === 'standard' ? 'Standard (ONNX)' : st.activeTier === 'max' ? 'Max' : 'Lite';
-      })
-      .catch(() => undefined);
+    // Quietly warm & cache the real in-browser ONNX PII model in the background
+    void session.initAiRedactor();
 
     return () => {
       window.removeEventListener('online', updateStatus);
@@ -83,14 +78,37 @@
     }
     if (fileInputEl) fileInputEl.value = '';
     await session.ingestFiles(batch);
+    // In simple mode, jump right into the PDF review view once files finish loading
+    if (!session.debugMode && session.docs.length > 0 && session.activeTab === 'intake') {
+      session.activeTab = 'review';
+      session.reviewSubView = 'viewer';
+    }
   }
 
-  const primarySteps: Array<{ id: ActiveTab; label: string }> = [
+  function toggleDebugMode() {
+    session.debugMode = !session.debugMode;
+    if (!session.debugMode) {
+      session.reviewSubView = 'viewer';
+      if (session.activeTab !== 'intake' && session.activeTab !== 'review' && session.activeTab !== 'export') {
+        session.activeTab = session.docs.length > 0 ? 'review' : 'intake';
+      }
+    }
+  }
+
+  const simpleSteps: Array<{ id: ActiveTab; label: string }> = [
+    { id: 'intake', label: '1. Add Files' },
+    { id: 'review', label: '2. Review & Draw' },
+    { id: 'export', label: '3. Download & Copy' },
+  ];
+
+  const debugSteps: Array<{ id: ActiveTab; label: string }> = [
     { id: 'intake', label: '1. Client & Files' },
     { id: 'review', label: '2. Review PII & Entities' },
     { id: 'export', label: '3. Export Bundle' },
     { id: 'restore', label: '4. Verify & Restore' },
   ];
+
+  const visibleSteps = $derived(session.debugMode ? debugSteps : simpleSteps);
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -107,46 +125,48 @@
   }}
   style="display: flex; flex-direction: column; height: 100vh; width: 100vw; overflow: hidden; outline: {dragOver ? '3px dashed var(--accent)' : 'none'}; outline-offset: -4px;"
 >
-  <header style="display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; justify-content: space-between; padding: 0.55rem 1rem; background: var(--bg-panel); border-bottom: 1px solid var(--border);">
-    <div style="display: flex; align-items: center; gap: 0.85rem; flex-wrap: wrap;">
+  <header style="display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; justify-content: space-between; padding: 0.6rem 1rem; background: var(--bg-panel); border-bottom: 1px solid var(--border);">
+    <div style="display: flex; align-items: center; gap: 0.9rem; flex-wrap: wrap;">
       <div>
-        <strong style="font-size: 1.1rem; letter-spacing: -0.01em;">letax</strong>
-        <span style="font-size: 0.76rem; color: var(--text-muted); margin-left: 0.35rem;">US &amp; FR Tax Prep Anonymizer</span>
+        <strong style="font-size: 1.12rem; letter-spacing: -0.01em;">letax</strong>
+        <span style="font-size: 0.78rem; color: var(--text-muted); margin-left: 0.35rem;">
+          {session.debugMode ? 'US & FR Tax Prep Anonymizer (Debug)' : 'Private Document Redactor'}
+        </span>
       </div>
 
-      <nav aria-label="Preparer workflow steps" style="display: flex; gap: 0.3rem; flex-wrap: wrap;">
-        {#each primarySteps as s}
+      <nav aria-label="Redaction steps" style="display: flex; gap: 0.3rem; flex-wrap: wrap;">
+        {#each visibleSteps as s}
           <button
             type="button"
             class={session.activeTab === s.id ? 'primary' : ''}
             onclick={() => (session.activeTab = s.id)}
-            style="font-size: 0.8rem; padding: 0.32rem 0.65rem;"
+            style="font-size: 0.82rem; padding: 0.34rem 0.72rem;"
           >
             {s.label}
           </button>
         {/each}
       </nav>
 
-      <div style="display: flex; gap: 0.25rem; padding-left: 0.45rem; border-left: 1px solid var(--border);">
-        <button
-          type="button"
-          class={session.activeTab === 'reidentify' ? 'primary' : ''}
-          onclick={() => (session.activeTab = 'reidentify')}
-          style="font-size: 0.75rem; padding: 0.28rem 0.55rem;"
-          title="Secondary utility: paste plain-text chat answers to restore [[TAGS]]"
-        >
-          Text Q&amp;A
-        </button>
-        <button
-          type="button"
-          class={session.activeTab === 'vault' ? 'primary' : ''}
-          onclick={() => (session.activeTab = 'vault')}
-          style="font-size: 0.75rem; padding: 0.28rem 0.55rem;"
-          title="Encrypted IndexedDB Client PII Vault & .letaxvault backups"
-        >
-          Vault
-        </button>
-      </div>
+      {#if session.debugMode}
+        <div style="display: flex; gap: 0.25rem; padding-left: 0.45rem; border-left: 1px solid var(--border);">
+          <button
+            type="button"
+            class={session.activeTab === 'reidentify' ? 'primary' : ''}
+            onclick={() => (session.activeTab = 'reidentify')}
+            style="font-size: 0.75rem; padding: 0.28rem 0.55rem;"
+          >
+            Text Q&amp;A
+          </button>
+          <button
+            type="button"
+            class={session.activeTab === 'vault' ? 'primary' : ''}
+            onclick={() => (session.activeTab = 'vault')}
+            style="font-size: 0.75rem; padding: 0.28rem 0.55rem;"
+          >
+            Vault
+          </button>
+        </div>
+      {/if}
     </div>
 
     <div style="display: flex; align-items: center; gap: 0.45rem; font-size: 0.78rem;">
@@ -154,21 +174,59 @@
         bind:this={fileInputEl}
         type="file"
         multiple
-        accept=".pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xlsm"
+        accept={session.debugMode ? '.pdf,.png,.jpg,.jpeg,.webp,.xlsx,.xlsm' : '.pdf,.png,.jpg,.jpeg,.webp'}
         style="display: none;"
         onchange={(e) => void handleFileList((e.currentTarget as HTMLInputElement).files)}
       />
+
+      {#if session.nerStatus.loading || session.nerScanning}
+        <span
+          style="display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.24rem 0.6rem; border-radius: 999px; background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.35); color: #bae6fd; font-size: 0.75rem;"
+          title="Downloading local AI redaction model into your browser cache (one-time)"
+        >
+          <span class="letax-spinner" style="width: 11px; height: 11px;"></span>
+          {#if session.nerScanning}
+            AI scanning…
+          {:else}
+            Preparing AI ({session.nerStatus.downloadProgress ?? 0}%)
+          {/if}
+        </span>
+      {:else if !session.debugMode}
+        <span style="padding: 0.24rem 0.6rem; border-radius: 999px; background: var(--bg-elevated); border: 1px solid var(--border); color: var(--text-muted); font-size: 0.74rem;">
+          {session.nerStatus.activeTier === 'standard' ? '● AI Ready · Local Only' : '● Local Only'}
+        </span>
+      {/if}
+
       <button type="button" onclick={() => fileInputEl?.click()} disabled={session.busy}>
-        {session.busy ? 'Processing…' : '+ Add Files'}
-      </button>
-      <button type="button" onclick={() => void session.loadSyntheticDemo(true)} disabled={session.busy}>Demo Packet</button>
-      <button type="button" class="danger" onclick={() => session.clearSession()} disabled={session.docs.length === 0}>
-        Clear Session
+        {session.busy ? 'Reading…' : '+ Add Files'}
       </button>
 
-      <span style="padding: 0.22rem 0.55rem; border-radius: 999px; background: var(--bg-elevated); border: 1px solid var(--border);" title="Strict CSP blocks all external network origins">
-        {status.cspActive ? 'CSP Locked' : 'CSP Check'} · {status.online ? 'Local-Only' : 'Offline Verified'} · {workerReady ? 'Worker OK' : '…'}
-      </span>
+      {#if session.debugMode}
+        <button type="button" onclick={() => void session.loadSyntheticDemo(true)} disabled={session.busy}>
+          Demo Packet
+        </button>
+      {/if}
+
+      {#if session.docs.length > 0}
+        <button type="button" class="danger" onclick={() => session.clearSession()}>
+          {session.debugMode ? 'Clear Session' : 'Start Over'}
+        </button>
+      {/if}
+
+      {#if session.debugMode}
+        <span style="padding: 0.22rem 0.55rem; border-radius: 999px; background: var(--bg-elevated); border: 1px solid var(--border);">
+          {status.cspActive ? 'CSP Locked' : 'CSP Check'} · {status.online ? 'Local-Only' : 'Offline Verified'} · {workerReady ? 'Worker OK' : '…'}
+        </span>
+      {/if}
+
+      <button
+        type="button"
+        onclick={toggleDebugMode}
+        title="Toggle advanced preparer tools and technical debug overlays"
+        style="padding: 0.26rem 0.55rem; font-size: 0.74rem; color: {session.debugMode ? 'var(--accent)' : 'var(--text-muted)'}; border-color: {session.debugMode ? 'var(--accent)' : 'var(--border)'}; background: transparent;"
+      >
+        {session.debugMode ? 'Debug: ON' : 'Debug'}
+      </button>
     </div>
   </header>
 
@@ -202,7 +260,7 @@
     </div>
   {/if}
 
-  {#if status.sharedGithubIoOrigin}
+  {#if session.debugMode && status.sharedGithubIoOrigin}
     <div style="padding: 0.4rem 1rem; font-size: 0.78rem; background: rgba(245, 158, 11, 0.14); border-bottom: 1px solid var(--warn);">
       Shared <code>github.io</code> origin detected ({status.origin}). Keep Vault passphrase encryption enabled or host on a dedicated custom domain.
     </div>
@@ -217,7 +275,7 @@
   {#if session.pendingPasswordFile}
     <div style="padding: 0.6rem 1rem; background: var(--bg-elevated); border-bottom: 1px solid var(--accent); display: flex; gap: 0.5rem; align-items: center; font-size: 0.85rem;">
       <span>
-        <strong>{session.pendingPasswordFile.fileName}</strong> is encrypted ({session.pendingPasswordFile.reason === 'incorrect' ? 'wrong password, retry' : 'enter password'}):
+        <strong>{session.pendingPasswordFile.fileName}</strong> is password-protected ({session.pendingPasswordFile.reason === 'incorrect' ? 'wrong password, try again' : 'enter password'}):
       </span>
       <input type="password" placeholder="PDF password" bind:value={passwordInput} />
       <button
@@ -229,7 +287,7 @@
           void session.submitPendingPassword(pw);
         }}
       >
-        Unlock Locally
+        Unlock
       </button>
       <button type="button" onclick={() => (session.pendingPasswordFile = null)}>Cancel</button>
     </div>
@@ -241,44 +299,46 @@
         <IntakePanel />
       </div>
     {:else if session.activeTab === 'review'}
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.55rem; gap: 0.5rem;">
-        <div style="display: inline-flex; gap: 0.3rem;">
-          <button
-            type="button"
-            class={session.reviewSubView === 'viewer' ? 'primary' : ''}
-            onclick={() => (session.reviewSubView = 'viewer')}
-            style="font-size: 0.78rem; padding: 0.26rem 0.65rem;"
-          >
-            Document &amp; Spreadsheet Viewer ({session.detections.filter((d) => d.status !== 'rejected').length} spans)
-          </button>
-          <button
-            type="button"
-            class={session.reviewSubView === 'entities' ? 'primary' : ''}
-            onclick={() => (session.reviewSubView = 'entities')}
-            style="font-size: 0.78rem; padding: 0.26rem 0.65rem;"
-          >
-            Entities &amp; Roles ({session.entities.length})
-          </button>
-        </div>
+      {#if session.debugMode}
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.55rem; gap: 0.5rem;">
+          <div style="display: inline-flex; gap: 0.3rem;">
+            <button
+              type="button"
+              class={session.reviewSubView === 'viewer' ? 'primary' : ''}
+              onclick={() => (session.reviewSubView = 'viewer')}
+              style="font-size: 0.78rem; padding: 0.26rem 0.65rem;"
+            >
+              Document &amp; Spreadsheet Viewer ({session.detections.filter((d) => d.status !== 'rejected').length} spans)
+            </button>
+            <button
+              type="button"
+              class={session.reviewSubView === 'entities' ? 'primary' : ''}
+              onclick={() => (session.reviewSubView = 'entities')}
+              style="font-size: 0.78rem; padding: 0.26rem 0.65rem;"
+            >
+              Entities &amp; Roles ({session.entities.length})
+            </button>
+          </div>
 
-        <div style="display: flex; gap: 0.75rem; align-items: center; font-size: 0.8rem;">
-          <label style="display: flex; gap: 0.35rem; align-items: center; cursor: pointer; color: {session.paranoidMode ? 'var(--warn)' : 'var(--text-muted)'};">
-            <input
-              type="checkbox"
-              checked={session.paranoidMode}
-              onchange={(e) => session.setParanoidMode((e.currentTarget as HTMLInputElement).checked)}
-            />
-            Paranoid Mode (redact all non-label proper nouns &amp; codes)
-          </label>
-          <button type="button" class="primary" onclick={() => (session.activeTab = 'export')} style="font-size: 0.78rem; padding: 0.26rem 0.65rem;">
-            Next: 3. Export Bundle →
-          </button>
+          <div style="display: flex; gap: 0.75rem; align-items: center; font-size: 0.8rem;">
+            <label style="display: flex; gap: 0.35rem; align-items: center; cursor: pointer; color: {session.paranoidMode ? 'var(--warn)' : 'var(--text-muted)'};">
+              <input
+                type="checkbox"
+                checked={session.paranoidMode}
+                onchange={(e) => session.setParanoidMode((e.currentTarget as HTMLInputElement).checked)}
+              />
+              Paranoid Mode (redact all non-label proper nouns &amp; codes)
+            </label>
+            <button type="button" class="primary" onclick={() => (session.activeTab = 'export')} style="font-size: 0.78rem; padding: 0.26rem 0.65rem;">
+              Next: 3. Export Bundle →
+            </button>
+          </div>
         </div>
-      </div>
+      {/if}
 
       <div style="flex: 1; min-height: 0;">
-        {#if session.reviewSubView === 'viewer'}
-          <div style="display: grid; grid-template-columns: 1fr 390px; gap: 0.75rem; height: 100%;">
+        {#if session.reviewSubView === 'viewer' || !session.debugMode}
+          <div style="display: grid; grid-template-columns: 1fr 340px; gap: 0.75rem; height: 100%;">
             <PageViewer />
             <DetectionPanel />
           </div>
@@ -305,13 +365,14 @@
     {/if}
   </main>
 
-  <footer style="display: flex; justify-content: space-between; align-items: center; padding: 0.35rem 1rem; font-size: 0.76rem; color: var(--text-muted); background: var(--bg-panel); border-top: 1px solid var(--border);">
-    <span>{session.statusMessage}</span>
-    <span>
-      Client: <strong style="color: var(--text);">{session.activeClientLabel}</strong> · Tax Year:
-      <strong style="color: var(--text);">{session.taxYear}</strong> · Preparer:
-      <strong style="color: var(--text);">{session.preparerName}</strong> · NER:
-      <strong style="color: var(--text);">{nerTierLabel}</strong>
-    </span>
-  </footer>
+  {#if session.debugMode}
+    <footer style="display: flex; justify-content: space-between; align-items: center; padding: 0.35rem 1rem; font-size: 0.76rem; color: var(--text-muted); background: var(--bg-panel); border-top: 1px solid var(--border);">
+      <span>{session.statusMessage}</span>
+      <span>
+        Client: <strong style="color: var(--text);">{session.activeClientLabel}</strong> · Tax Year:
+        <strong style="color: var(--text);">{session.taxYear}</strong> · AI NER:
+        <strong style="color: var(--text);">{session.nerStatus.modelName}</strong>
+      </span>
+    </footer>
+  {/if}
 </div>

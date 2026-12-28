@@ -9,9 +9,20 @@
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let imageUrl = $state<string | null>(null);
   let drawMode = $state<boolean>(false);
-  let manualType = $state<PiiType>('PERSON');
+  let manualType = $state<PiiType>('ID_OTHER');
   let dragStart = $state<{ x: number; y: number } | null>(null);
   let dragCurrent = $state<{ x: number; y: number } | null>(null);
+  let labelInputEl = $state<HTMLInputElement | null>(null);
+
+  // Move / resize interaction state for manual boxes
+  let activeBoxDrag = $state<{
+    detId: string;
+    mode: 'move' | 'resize';
+    startPt: { x: number; y: number };
+    origRect: Rect;
+  } | null>(null);
+
+  let renderSeq = 0;
 
   const activeDoc = $derived(session.selectedDoc);
   const isXlsx = $derived(activeDoc?.ingested.meta.kind === 'xlsx');
@@ -24,7 +35,13 @@
     activeDoc?.ingested.units.find((u) => u.kind === 'page' && u.page === pageIndex),
   );
 
-  // Spreadsheet cell review rows when viewing an .xlsx document in unified Step 2 Review
+  const selectedDet = $derived(
+    session.detections.find((d) => d.id === session.selectedDetectionId) ?? null,
+  );
+
+  const QUICK_LABELS = ['[[REDACTED]]', '[[TAXPAYER]]', '[[SPOUSE]]', '[[COMPANY]]', '[[ADDRESS]]', '[[ACCOUNT]]'];
+
+  // Spreadsheet cell review rows when viewing an .xlsx document in Debug/Advanced Review
   const xlsxCellRows = $derived.by(() => {
     const doc = activeDoc;
     if (!doc || doc.ingested.meta.kind !== 'xlsx') return [];
@@ -48,7 +65,8 @@
     det: ManualBoxDetection;
     rect: Rect;
     color: string;
-    tag: string;
+    label: string;
+    isManual: boolean;
   }
 
   const overlays = $derived.by<OverlayBox[]>(() => {
@@ -58,17 +76,20 @@
     const boxes: OverlayBox[] = [];
     for (const det of session.detections) {
       if (det.docId !== doc.ingested.meta.id) continue;
+      // In simple mode, hide rejected boxes cleanly so the page looks like the finished redacted PDF
+      if (!session.debugMode && det.status === 'rejected') continue;
       const unit = docUnits.get(det.unitId);
       if (!unit || unit.page !== pageIndex) continue;
       const color = colorForPiiType(det.type);
-      const tag = session.tagForDetection(det);
+      const label = session.tagForDetection(det);
+      const isManual = det.detector.startsWith('manual:');
       if (det.manualRect) {
-        boxes.push({ det, rect: det.manualRect, color, tag });
+        boxes.push({ det, rect: det.manualRect, color, label, isManual });
       } else if (unit.kind === 'form' && unit.tokens[0]?.bbox) {
-        boxes.push({ det, rect: unit.tokens[0].bbox, color, tag });
+        boxes.push({ det, rect: unit.tokens[0].bbox, color, label, isManual });
       } else {
         for (const r of rectsForSpan(unit, det.start, det.end)) {
-          boxes.push({ det, rect: r, color, tag });
+          boxes.push({ det, rect: r, color, label, isManual });
         }
       }
     }
@@ -89,7 +110,10 @@
     }
 
     if (doc.ingested.meta.kind === 'pdf' && canvas) {
-      void renderPdfPageToCanvas(doc.rawBytes, idx, canvas, sc, doc.password);
+      const seq = ++renderSeq;
+      void renderPdfPageToCanvas(doc.rawBytes, idx, canvas, sc, doc.password).catch(() => {
+        if (seq !== renderSeq) return;
+      });
     } else if (doc.ingested.meta.kind === 'image') {
       const blob = new Blob([doc.rawBytes as BlobPart]);
       const nextUrl = URL.createObjectURL(blob);
@@ -101,13 +125,18 @@
   function clientToPageCoords(e: MouseEvent, container: HTMLElement): { x: number; y: number } {
     const bounds = container.getBoundingClientRect();
     return {
-      x: Math.max(0, (e.clientX - bounds.left) / scale),
-      y: Math.max(0, (e.clientY - bounds.top) / scale),
+      x: Math.max(0, Math.min(pageSize.width, (e.clientX - bounds.left) / scale)),
+      y: Math.max(0, Math.min(pageSize.height, (e.clientY - bounds.top) / scale)),
     };
   }
 
   function handleMouseDown(e: MouseEvent) {
-    if (!drawMode) return;
+    if (activeBoxDrag) return;
+    if (!drawMode) {
+      // Clicking bare page canvas deselects current box
+      session.selectedDetectionId = null;
+      return;
+    }
     const container = e.currentTarget as HTMLElement;
     const pt = clientToPageCoords(e, container);
     dragStart = pt;
@@ -115,12 +144,33 @@
   }
 
   function handleMouseMove(e: MouseEvent) {
-    if (!drawMode || !dragStart) return;
     const container = e.currentTarget as HTMLElement;
+    if (activeBoxDrag) {
+      const pt = clientToPageCoords(e, container);
+      const dx = pt.x - activeBoxDrag.startPt.x;
+      const dy = pt.y - activeBoxDrag.startPt.y;
+      const orig = activeBoxDrag.origRect;
+      if (activeBoxDrag.mode === 'move') {
+        const nextX = Math.max(0, Math.min(pageSize.width - orig.w, orig.x + dx));
+        const nextY = Math.max(0, Math.min(pageSize.height - orig.h, orig.y + dy));
+        session.updateManualBoxRect(activeBoxDrag.detId, { x: nextX, y: nextY, w: orig.w, h: orig.h });
+      } else {
+        const nextW = Math.max(14, Math.min(pageSize.width - orig.x, orig.w + dx));
+        const nextH = Math.max(10, Math.min(pageSize.height - orig.y, orig.h + dy));
+        session.updateManualBoxRect(activeBoxDrag.detId, { x: orig.x, y: orig.y, w: nextW, h: nextH });
+      }
+      return;
+    }
+
+    if (!drawMode || !dragStart) return;
     dragCurrent = clientToPageCoords(e, container);
   }
 
   function handleMouseUp() {
+    if (activeBoxDrag) {
+      activeBoxDrag = null;
+      return;
+    }
     if (!drawMode || !dragStart || !dragCurrent) return;
     const x = Math.min(dragStart.x, dragCurrent.x);
     const y = Math.min(dragStart.y, dragCurrent.y);
@@ -128,52 +178,76 @@
     const h = Math.abs(dragCurrent.y - dragStart.y);
     dragStart = null;
     dragCurrent = null;
-    if (w >= 6 && h >= 6) {
-      session.drawManualBox(pageIndex, { x, y, w, h }, manualType);
+    if (w >= 8 && h >= 8) {
+      const created = session.drawManualBox(pageIndex, { x, y, w, h }, manualType, '[[REDACTED]]');
+      if (created) {
+        // Exit draw mode so user can immediately type a label or move/resize if they want
+        drawMode = false;
+        setTimeout(() => labelInputEl?.focus(), 0);
+      }
     }
+  }
+
+  function startBoxDrag(e: MouseEvent, ov: OverlayBox, mode: 'move' | 'resize') {
+    if (!ov.isManual || drawMode) return;
+    e.stopPropagation();
+    const container = (e.currentTarget as HTMLElement).closest('[data-page-canvas="true"]') as HTMLElement | null;
+    if (!container) return;
+    session.selectedDetectionId = ov.det.id;
+    activeBoxDrag = {
+      detId: ov.det.id,
+      mode,
+      startPt: clientToPageCoords(e, container),
+      origRect: { ...ov.rect },
+    };
   }
 </script>
 
-<section style="display: flex; flex-direction: column; height: 100%; background: #0b1120; border: 1px solid var(--border); border-radius: 8px; overflow: hidden;">
-  <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; justify-content: space-between; padding: 0.55rem 0.75rem; background: var(--bg-panel); border-bottom: 1px solid var(--border); font-size: 0.84rem;">
-    <div style="display: flex; gap: 0.4rem; align-items: center;">
-      <label for="doc-select" style="color: var(--text-muted);">File:</label>
-      <select
-        id="doc-select"
-        value={activeDoc?.ingested.meta.id ?? ''}
-        onchange={(e) => {
-          session.selectedDocId = (e.currentTarget as HTMLSelectElement).value;
-          session.selectedPage = 0;
-        }}
-      >
-        {#each session.docs as d}
-          <option value={d.ingested.meta.id}>
-            {d.ingested.meta.kind === 'xlsx' ? '[Lead Sheet]' : d.ingested.meta.label} — {d.ingested.meta.fileName}
-          </option>
-        {/each}
-      </select>
+<section style="display: flex; flex-direction: column; height: 100%; background: #0b1120; border: 1px solid var(--border); border-radius: 10px; overflow: hidden;">
+  <div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; justify-content: space-between; padding: 0.55rem 0.8rem; background: var(--bg-panel); border-bottom: 1px solid var(--border); font-size: 0.84rem;">
+    <div style="display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap;">
+      {#if session.docs.length > 1 || session.debugMode}
+        <select
+          id="doc-select"
+          aria-label="Choose document"
+          value={activeDoc?.ingested.meta.id ?? ''}
+          onchange={(e) => {
+            session.selectedDocId = (e.currentTarget as HTMLSelectElement).value;
+            session.selectedPage = 0;
+          }}
+        >
+          {#each session.docs as d}
+            <option value={d.ingested.meta.id}>
+              {d.ingested.meta.fileName}
+            </option>
+          {/each}
+        </select>
+      {:else if activeDoc}
+        <strong style="font-size: 0.86rem;">{activeDoc.ingested.meta.fileName}</strong>
+      {/if}
 
       {#if !isXlsx && pageCount > 1}
-        <button onclick={() => (session.selectedPage = Math.max(0, pageIndex - 1))} disabled={pageIndex <= 0}>◀</button>
-        <span>Page {pageIndex + 1} / {pageCount}</span>
-        <button onclick={() => (session.selectedPage = Math.min(pageCount - 1, pageIndex + 1))} disabled={pageIndex >= pageCount - 1}>▶</button>
+        <div style="display: inline-flex; align-items: center; gap: 0.3rem;">
+          <button type="button" onclick={() => (session.selectedPage = Math.max(0, pageIndex - 1))} disabled={pageIndex <= 0} aria-label="Previous page">◀</button>
+          <span style="font-size: 0.82rem; color: var(--text-muted);">Page {pageIndex + 1} of {pageCount}</span>
+          <button type="button" onclick={() => (session.selectedPage = Math.min(pageCount - 1, pageIndex + 1))} disabled={pageIndex >= pageCount - 1} aria-label="Next page">▶</button>
+        </div>
       {/if}
     </div>
 
-    {#if !isXlsx}
-      <div style="display: flex; gap: 0.45rem; align-items: center;">
-        <button onclick={() => (session.zoom = Math.max(0.6, +(session.zoom - 0.15).toFixed(2)))}>−</button>
-        <span>{Math.round(scale * 100)}%</span>
-        <button onclick={() => (session.zoom = Math.min(2.5, +(session.zoom + 0.15).toFixed(2)))}>+</button>
-
+    {#if !isXlsx && activeDoc}
+      <div style="display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap;">
         <button
+          type="button"
           class={drawMode ? 'primary' : ''}
           onclick={() => (drawMode = !drawMode)}
-          title="Drag on the page to draw a manual PII redaction box"
+          style="font-weight: 600;"
+          title="Drag a box anywhere on the page to black out text, signatures, or logos"
         >
-          {drawMode ? 'Drawing Box…' : '+ Draw Box'}
+          {drawMode ? '✓ Drag on Page to Cover (Cancel)' : '+ Draw Redaction Box'}
         </button>
-        {#if drawMode}
+
+        {#if drawMode && session.debugMode}
           <select value={manualType} onchange={(e) => (manualType = (e.currentTarget as HTMLSelectElement).value as PiiType)}>
             {#each PII_TYPES as t}
               <option value={t}>{t}</option>
@@ -181,31 +255,97 @@
           </select>
         {/if}
 
-        <label style="display: flex; align-items: center; gap: 0.25rem; cursor: pointer; color: var(--text-muted);">
-          <input
-            type="checkbox"
-            checked={session.showDebugTokens}
-            onchange={(e) => (session.showDebugTokens = (e.currentTarget as HTMLInputElement).checked)}
-          />
-          Tokens
-        </label>
+        <div style="display: inline-flex; align-items: center; gap: 0.25rem; margin-left: 0.25rem;">
+          <button type="button" onclick={() => (session.zoom = Math.max(0.6, +(session.zoom - 0.15).toFixed(2)))} aria-label="Zoom out">−</button>
+          <span style="font-size: 0.8rem; min-width: 42px; text-align: center; color: var(--text-muted);">{Math.round(scale * 100)}%</span>
+          <button type="button" onclick={() => (session.zoom = Math.min(2.5, +(session.zoom + 0.15).toFixed(2)))} aria-label="Zoom in">+</button>
+        </div>
+
+        {#if session.debugMode}
+          <label style="display: flex; align-items: center; gap: 0.25rem; cursor: pointer; color: var(--text-muted); font-size: 0.78rem;">
+            <input
+              type="checkbox"
+              checked={session.showDebugTokens}
+              onchange={(e) => (session.showDebugTokens = (e.currentTarget as HTMLInputElement).checked)}
+            />
+            Tokens
+          </label>
+        {/if}
       </div>
-    {:else}
-      <span style="font-size: 0.78rem; color: var(--text-muted);">
-        Spreadsheet PII cells share entity tags with all session PDFs
-      </span>
     {/if}
   </div>
 
-  <div style="flex: 1; overflow: auto; padding: 1rem; display: flex; justify-content: center; align-items: flex-start;">
+  {#if drawMode}
+    <div style="padding: 0.4rem 0.85rem; background: rgba(2, 132, 199, 0.18); border-bottom: 1px solid var(--accent); font-size: 0.8rem; color: #e0f2fe; display: flex; justify-content: space-between; align-items: center;">
+      <span>Click and drag anywhere on the page to draw a dark redaction box over anything you want hidden.</span>
+      <button type="button" onclick={() => (drawMode = false)} style="padding: 0.15rem 0.5rem; font-size: 0.75rem;">Done</button>
+    </div>
+  {:else if selectedDet && selectedDet.docId === activeDoc?.ingested.meta.id && !isXlsx}
+    <div style="padding: 0.48rem 0.85rem; background: var(--bg-elevated); border-bottom: 1px solid var(--accent); font-size: 0.8rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem;">
+      <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+        <span style="color: var(--text-muted);">Box text:</span>
+        <input
+          bind:this={labelInputEl}
+          type="text"
+          aria-label="Text written on redaction box"
+          placeholder="[[REDACTED]]"
+          value={selectedDet.customLabel ?? session.tagForDetection(selectedDet)}
+          oninput={(e) => session.updateDetectionCustomLabel(selectedDet.id, (e.currentTarget as HTMLInputElement).value)}
+          style="width: 170px; padding: 0.24rem 0.5rem; font-size: 0.8rem;"
+        />
+        <div style="display: inline-flex; gap: 0.22rem; flex-wrap: wrap;">
+          {#each QUICK_LABELS as preset}
+            <button
+              type="button"
+              onclick={() => session.updateDetectionCustomLabel(selectedDet.id, preset)}
+              style="padding: 0.14rem 0.4rem; font-size: 0.72rem; background: var(--bg-panel);"
+            >
+              {preset}
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 0.35rem;">
+        {#if selectedDet.status === 'rejected'}
+          <button
+            type="button"
+            class="primary"
+            onclick={() => session.updateStatus(selectedDet.id, 'accepted', 'one')}
+            style="padding: 0.2rem 0.55rem; font-size: 0.76rem;"
+          >
+            Re-hide Box
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="danger"
+            onclick={() => session.removeDetection(selectedDet.id)}
+            style="padding: 0.2rem 0.55rem; font-size: 0.76rem;"
+          >
+            {selectedDet.detector.startsWith('manual:') ? 'Delete Box' : 'Un-redact This'}
+          </button>
+          {#if !selectedDet.detector.startsWith('manual:')}
+            <button
+              type="button"
+              onclick={() => session.updateStatus(selectedDet.id, 'rejected', 'value')}
+              style="padding: 0.2rem 0.5rem; font-size: 0.75rem;"
+              title="Un-redact every copy of this exact word/phrase across all pages"
+            >
+              Un-redact All Matches
+            </button>
+          {/if}
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  <div style="flex: 1; overflow: auto; padding: 1.15rem; display: flex; justify-content: center; align-items: flex-start;">
     {#if activeDoc && isXlsx}
       <div style="width: 100%; max-width: 980px;" class="md-rendered">
-        <h3 style="margin-top: 0;">Lead Sheet PII Detections — <code>{activeDoc.ingested.meta.fileName}</code></h3>
-        <p style="font-size: 0.82rem; color: var(--text-muted);">
-          Accept or ignore individual spreadsheet PII spans below. Author/company <code>docProps</code>, external links, and phonetic runs are scrubbed automatically.
-        </p>
+        <h3 style="margin-top: 0;">Spreadsheet Detections — <code>{activeDoc.ingested.meta.fileName}</code></h3>
         {#if xlsxCellRows.length === 0}
-          <p style="color: var(--text-muted);">No cell-level PII detected in this workbook (blank template).</p>
+          <p style="color: var(--text-muted);">No cell-level PII detected in this workbook.</p>
         {:else}
           <table>
             <thead>
@@ -237,7 +377,7 @@
                         )}
                       style="padding: 0.15rem 0.45rem; font-size: 0.74rem;"
                     >
-                      {row.det.status === 'rejected' ? 'Accept' : 'Ignore'}
+                      {row.det.status === 'rejected' ? 'Hide' : 'Un-redact'}
                     </button>
                   </td>
                 </tr>
@@ -250,19 +390,28 @@
       <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div
         role="region"
+        data-page-canvas="true"
         aria-label="Document page canvas"
         onmousedown={handleMouseDown}
         onmousemove={handleMouseMove}
         onmouseup={handleMouseUp}
-        style="position: relative; width: {pageSize.width * scale}px; height: {pageSize.height * scale}px; background: #fff; box-shadow: 0 8px 28px rgba(0,0,0,0.45); user-select: none; cursor: {drawMode ? 'crosshair' : 'default'};"
+        onmouseleave={handleMouseUp}
+        style="position: relative; width: {pageSize.width * scale}px; height: {pageSize.height * scale}px; background: #fff; box-shadow: 0 10px 30px rgba(0,0,0,0.45); user-select: none; cursor: {drawMode ? 'crosshair' : 'default'}; flex-shrink: 0;"
       >
         {#if activeDoc.ingested.meta.kind === 'pdf'}
-          <canvas bind:this={canvasEl} style="display: block; width: 100%; height: 100%;"></canvas>
+          <canvas
+            bind:this={canvasEl}
+            style="display: block; width: {pageSize.width * scale}px; height: {pageSize.height * scale}px;"
+          ></canvas>
         {:else if imageUrl}
-          <img src={imageUrl} alt="Scanned document page" style="display: block; width: 100%; height: 100%; object-fit: contain;" />
+          <img
+            src={imageUrl}
+            alt="Scanned document page"
+            style="display: block; width: {pageSize.width * scale}px; height: {pageSize.height * scale}px; object-fit: contain;"
+          />
         {/if}
 
-        {#if session.showDebugTokens && pageUnit}
+        {#if session.debugMode && session.showDebugTokens && pageUnit}
           {#each pageUnit.tokens as tok}
             {#if tok.bbox}
               <div
@@ -273,33 +422,60 @@
           {/each}
         {/if}
 
-        {#each overlays as ov (ov.det.id + '_' + ov.rect.x + '_' + ov.rect.y)}
-          <button
-            type="button"
-            title="{ov.det.type} → {ov.tag} ({ov.det.status}) — click to toggle accept/reject"
+        {#each overlays as ov (ov.det.id + '_' + Math.round(ov.rect.x) + '_' + Math.round(ov.rect.y))}
+          {@const isSelected = session.selectedDetectionId === ov.det.id}
+          {@const isRejected = ov.det.status === 'rejected'}
+          {@const boxW = Math.max(8, (ov.rect.w + 3) * scale)}
+          {@const boxH = Math.max(8, (ov.rect.h + 2) * scale)}
+          {@const fontSize = Math.min(11, Math.max(7, boxH * 0.58))}
+          <!-- svelte-ignore a11y_click_events_have_key_events -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            data-redaction-box={ov.det.id}
+            title={isRejected ? `Un-redacted (${ov.det.text}) — click to re-hide` : `${ov.label} — click to edit label or un-redact`}
+            onmousedown={(e) => {
+              if (ov.isManual && !drawMode) {
+                startBoxDrag(e, ov, 'move');
+              } else {
+                e.stopPropagation();
+              }
+            }}
             onclick={(e) => {
               e.stopPropagation();
               session.selectedDetectionId = ov.det.id;
-              session.updateStatus(ov.det.id, ov.det.status === 'rejected' ? 'accepted' : 'rejected', 'one');
             }}
-            style="position: absolute; padding: 0; left: {(ov.rect.x - 1) * scale}px; top: {(ov.rect.y - 1) * scale}px; width: {(ov.rect.w + 2) * scale}px; height: {(ov.rect.h + 2) * scale}px; border: 2px {ov.det.status === 'rejected' ? 'dashed' : 'solid'} {ov.color}; background: {ov.det.status === 'rejected' ? 'rgba(100,116,139,0.10)' : ov.color + '30'}; outline: {session.selectedDetectionId === ov.det.id ? '2px solid #fff' : 'none'}; border-radius: 3px;"
-          ></button>
+            style="position: absolute; left: {Math.max(0, (ov.rect.x - 1.5) * scale)}px; top: {Math.max(0, (ov.rect.y - 1) * scale)}px; width: {boxW}px; height: {boxH}px; background: {isRejected ? 'rgba(100,116,139,0.12)' : '#0f172a'}; border: {isSelected ? '2px solid var(--accent)' : isRejected ? '1.5px dashed ' + ov.color : '1px solid rgba(148,163,184,0.45)'}; border-radius: 2px; display: flex; align-items: center; padding: 0 3px; overflow: hidden; cursor: {drawMode ? 'crosshair' : ov.isManual ? 'move' : 'pointer'}; box-sizing: border-box; box-shadow: {isSelected ? '0 0 0 2px rgba(56,189,248,0.35)' : 'none'};"
+          >
+            {#if !isRejected && boxW >= 24 && boxH >= 8}
+              <span style="color: #f8fafc; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; font-size: {fontSize}px; line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;">
+                {ov.label}
+              </span>
+            {/if}
+
+            {#if ov.isManual && isSelected && !drawMode}
+              <div
+                title="Drag to resize box"
+                onmousedown={(e) => startBoxDrag(e, ov, 'resize')}
+                style="position: absolute; right: 0; bottom: 0; width: 10px; height: 10px; background: var(--accent); cursor: nwse-resize; border-top-left-radius: 2px;"
+              ></div>
+            {/if}
+          </div>
         {/each}
 
         {#if dragStart && dragCurrent}
           <div
-            style="position: absolute; left: {Math.min(dragStart.x, dragCurrent.x) * scale}px; top: {Math.min(dragStart.y, dragCurrent.y) * scale}px; width: {Math.abs(dragCurrent.x - dragStart.x) * scale}px; height: {Math.abs(dragCurrent.y - dragStart.y) * scale}px; border: 2px dashed var(--accent); background: rgba(56, 189, 248, 0.22); pointer-events: none;"
+            style="position: absolute; left: {Math.min(dragStart.x, dragCurrent.x) * scale}px; top: {Math.min(dragStart.y, dragCurrent.y) * scale}px; width: {Math.abs(dragCurrent.x - dragStart.x) * scale}px; height: {Math.abs(dragCurrent.y - dragStart.y) * scale}px; border: 2px solid var(--accent); background: rgba(15, 23, 42, 0.72); pointer-events: none; border-radius: 2px;"
           ></div>
         {/if}
       </div>
     {:else}
       <div style="margin: auto; text-align: center; color: var(--text-muted); max-width: 420px; padding: 2rem;">
-        <p style="font-size: 1.05rem; color: var(--text); margin-bottom: 0.5rem;">No documents in memory</p>
+        <p style="font-size: 1.05rem; color: var(--text); margin-bottom: 0.5rem;">No files added yet</p>
         <p style="font-size: 0.88rem;">
-          Drop US or French tax PDFs, scans, and your <code>.xlsx</code> lead sheet anywhere on the window, or load the built-in synthetic case.
+          Go to <strong>1. Add Files</strong> or drop a PDF or scan anywhere on this window to get started.
         </p>
-        <button class="primary" onclick={() => void session.loadSyntheticDemo(true)} style="margin-top: 0.75rem;">
-          Load Synthetic Demo Case (US W-2 + 1040 + FR Avis + XLSX)
+        <button type="button" class="primary" onclick={() => (session.activeTab = 'intake')} style="margin-top: 0.65rem;">
+          Go to 1. Add Files
         </button>
       </div>
     {/if}

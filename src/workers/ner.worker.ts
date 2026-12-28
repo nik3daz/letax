@@ -1,28 +1,29 @@
 import * as Comlink from 'comlink';
 import type { Match } from '../core/types';
 import {
+  mergeWindowedNerMatches,
   type NerModelTier,
   type NerTierStatus,
   runWindowedContextualNer,
+  splitTextIntoOverlappingWindows,
 } from '../detect/ner';
+import { mapOnnxTokenPredictionsToMatches, type RawOnnxTokenPrediction } from '../detect/onnx-ner';
 
 /**
- * Background NER Worker (`M7` / `DESIGN.md` §12):
- * - Starts immediately on `lite` tier (zero network wait, deterministic rules + gazetteer + contextual sequence tagger).
- * - Probes same-origin `./vendor/models/manifest.json` (never external CDNs) to auto-upgrade to `standard`
- *   (or opt-in `max`) quantized ONNX weights when self-hosted alongside the static app, caching blobs in Cache Storage.
+ * Background NER Worker (Layer 3 — Option A):
+ * - Starts immediately on `lite` tier (instant fallback, zero blocking).
+ * - Downloads MIT-licensed `onnx-community/multilang-pii-ner-ONNX` (~278 MB quantized q8)
+ *   once on demand from HuggingFace into browser Cache Storage via `@huggingface/transformers`,
+ *   using locally vendored `onnxruntime-web` WASM binaries (`./vendor/ort/`) with single-thread SIMD
+ *   (no COOP/COEP headers required on GitHub Pages).
+ * - Runs 100% locally on device; ZERO document bytes or text ever leave the browser.
  */
 
-const MODEL_CACHE_NAME = 'letax-models-v1';
-
-interface LocalModelManifest {
-  standard?: { name: string; files: string[] };
-  max?: { name: string; files: string[] };
-}
+export const ONNX_PII_MODEL_ID = 'onnx-community/multilang-pii-ner-ONNX';
 
 export interface NerWorkerApi {
   getStatus(): Promise<NerTierStatus>;
-  warmBackgroundStandardTier(): Promise<NerTierStatus>;
+  warmBackgroundStandardTier(ortWasmPath?: string): Promise<NerTierStatus>;
   optInMaxTier(): Promise<NerTierStatus>;
   inferUnits(units: Array<{ id: string; text: string }>): Promise<Array<{ unitId: string; matches: Match[] }>>;
 }
@@ -30,91 +31,162 @@ export interface NerWorkerApi {
 let currentTier: NerModelTier = 'lite';
 let standardCached = false;
 let maxCached = false;
-let activeModelName = 'Lite (Rules + Gazetteer + Contextual EN/FR)';
+let activeModelName = 'Rules + Local Contextual (AI model downloading…)';
+let loading = false;
+let downloadProgress = 0;
+let lastError: string | undefined;
 
-async function fetchSameOriginManifest(): Promise<LocalModelManifest | null> {
-  if (typeof fetch === 'undefined' || typeof self === 'undefined' || !('location' in self)) {
-    return null;
-  }
-  try {
-    const url = new URL('../vendor/models/manifest.json', self.location.href).toString();
-    const res = await fetch(url, { cache: 'no-cache' });
-    if (!res.ok) return null;
-    const ct = res.headers.get('content-type') ?? '';
-    if (!ct.includes('application/json')) return null;
-    return (await res.json()) as LocalModelManifest;
-  } catch {
-    return null;
-  }
+type TokenClassifierFn = (
+  text: string,
+  options?: { ignore_labels?: string[] },
+) => Promise<RawOnnxTokenPrediction[]>;
+
+let classifierInstance: TokenClassifierFn | null = null;
+let loadPromise: Promise<NerTierStatus> | null = null;
+
+function isBrowserWorkerRuntime(): boolean {
+  return typeof self !== 'undefined' && typeof fetch === 'function' && typeof caches !== 'undefined';
 }
 
-async function precacheTierFiles(files: string[]): Promise<boolean> {
-  if (typeof caches === 'undefined' || typeof self === 'undefined') return false;
+function buildStatus(): NerTierStatus {
+  return {
+    activeTier: currentTier,
+    standardCached,
+    maxCached,
+    modelName: activeModelName,
+    loading,
+    downloadProgress,
+    error: lastError,
+  };
+}
+
+async function loadOnnxPiiPipeline(ortWasmPath?: string): Promise<NerTierStatus> {
+  if (classifierInstance) return buildStatus();
+  if (!isBrowserWorkerRuntime()) {
+    // Headless Node unit tests: stay on deterministic lite fallback without network I/O
+    activeModelName = 'Lite (Node Test Fallback)';
+    return buildStatus();
+  }
+
+  loading = true;
+  lastError = undefined;
+  downloadProgress = 1;
+  activeModelName = 'Downloading AI privacy model (one-time)…';
+
   try {
-    const cache = await caches.open(MODEL_CACHE_NAME);
-    for (const rel of files) {
-      const url = new URL(`../vendor/models/${rel}`, self.location.href).toString();
-      const hit = await cache.match(url);
-      if (!hit) {
-        const res = await fetch(url);
-        if (!res.ok) return false;
-        await cache.put(url, res);
+    const transformers = await import('@huggingface/transformers');
+    const { env, pipeline } = transformers;
+
+    env.allowRemoteModels = true;
+    env.allowLocalModels = false;
+    env.useBrowserCache = true;
+
+    const wasmCfg = env.backends?.onnx?.wasm;
+    if (wasmCfg) {
+      if (ortWasmPath) {
+        wasmCfg.wasmPaths = ortWasmPath;
       }
+      // Single-threaded WASM avoids SharedArrayBuffer COOP/COEP requirements on GitHub Pages
+      wasmCfg.numThreads = 1;
     }
-    return true;
-  } catch {
-    return false;
+
+    const fileProgress = new Map<string, { loaded: number; total: number }>();
+
+    const pipe = await pipeline('token-classification', ONNX_PII_MODEL_ID, {
+      dtype: 'q8',
+      progress_callback: (info: { status?: string; file?: string; loaded?: number; total?: number; progress?: number }) => {
+        if (info.file && typeof info.loaded === 'number' && typeof info.total === 'number' && info.total > 0) {
+          fileProgress.set(info.file, { loaded: info.loaded, total: info.total });
+          let sumLoaded = 0;
+          let sumTotal = 0;
+          for (const v of fileProgress.values()) {
+            sumLoaded += v.loaded;
+            sumTotal += v.total;
+          }
+          if (sumTotal > 0) {
+            downloadProgress = Math.min(99, Math.max(1, Math.round((sumLoaded / sumTotal) * 100)));
+          }
+        } else if (typeof info.progress === 'number' && info.progress > 0) {
+          downloadProgress = Math.min(99, Math.max(downloadProgress, Math.round(info.progress)));
+        }
+      },
+    });
+
+    classifierInstance = pipe as unknown as TokenClassifierFn;
+    currentTier = 'standard';
+    standardCached = true;
+    downloadProgress = 100;
+    loading = false;
+    activeModelName = 'AI Privacy Model Ready (Multilang PII ONNX)';
+    return buildStatus();
+  } catch (err) {
+    loading = false;
+    lastError = err instanceof Error ? err.message : String(err);
+    activeModelName = 'Standard Rules (AI model unavailable offline)';
+    return buildStatus();
+  } finally {
+    loadPromise = null;
   }
 }
 
 export const nerWorkerImpl: NerWorkerApi = {
   async getStatus(): Promise<NerTierStatus> {
-    return {
-      activeTier: currentTier,
-      standardCached,
-      maxCached,
-      modelName: activeModelName,
-    };
+    return buildStatus();
   },
 
-  async warmBackgroundStandardTier(): Promise<NerTierStatus> {
-    const manifest = await fetchSameOriginManifest();
-    if (manifest?.standard?.files?.length) {
-      const ok = await precacheTierFiles(manifest.standard.files);
-      if (ok) {
-        standardCached = true;
-        if (currentTier === 'lite') {
-          currentTier = 'standard';
-          activeModelName = manifest.standard.name;
-        }
-      }
+  async warmBackgroundStandardTier(ortWasmPath?: string): Promise<NerTierStatus> {
+    if (classifierInstance) return buildStatus();
+    if (!loadPromise) {
+      loadPromise = loadOnnxPiiPipeline(ortWasmPath);
     }
-    return this.getStatus();
+    return loadPromise;
   },
 
   async optInMaxTier(): Promise<NerTierStatus> {
-    const manifest = await fetchSameOriginManifest();
-    if (manifest?.max?.files?.length) {
-      const ok = await precacheTierFiles(manifest.max.files);
-      if (ok) {
-        maxCached = true;
-        currentTier = 'max';
-        activeModelName = manifest.max.name;
-      }
-    }
-    return this.getStatus();
+    return this.warmBackgroundStandardTier();
   },
 
   async inferUnits(units: Array<{ id: string; text: string }>) {
-    return units.map((u) => ({
-      unitId: u.id,
-      matches: runWindowedContextualNer(u.text),
-    }));
+    const results: Array<{ unitId: string; matches: Match[] }> = [];
+
+    for (const u of units) {
+      const contextual = runWindowedContextualNer(u.text);
+      if (!classifierInstance || !u.text.trim()) {
+        results.push({ unitId: u.id, matches: contextual });
+        continue;
+      }
+
+      // Skip boilerplate legal notes pages ("Notes/Legal Notes", "Codes")
+      if (/^(?:Notes\/Legal Notes|Codes)\b/.test(u.text.trim())) {
+        results.push({ unitId: u.id, matches: contextual });
+        continue;
+      }
+
+      const windows = splitTextIntoOverlappingWindows(u.text, 850, 140);
+      const onnxMatches: Match[] = [];
+
+      for (const win of windows) {
+        if (!win.text.trim()) continue;
+        try {
+          const rawPreds = await classifierInstance(win.text, { ignore_labels: ['O'] });
+          if (Array.isArray(rawPreds) && rawPreds.length > 0) {
+            onnxMatches.push(...mapOnnxTokenPredictionsToMatches(win.text, rawPreds, win.charOffset));
+          }
+        } catch {
+          // Keep running gracefully on remaining windows if any single chunk throws
+        }
+      }
+
+      results.push({
+        unitId: u.id,
+        matches: mergeWindowedNerMatches([...contextual, ...onnxMatches]),
+      });
+    }
+
+    return results;
   },
 };
 
-declare const DedicatedWorkerGlobalScope: unknown;
-
-if (typeof DedicatedWorkerGlobalScope !== 'undefined') {
+if (typeof self !== 'undefined' && typeof (self as unknown as { postMessage?: unknown }).postMessage === 'function') {
   Comlink.expose(nerWorkerImpl);
 }
