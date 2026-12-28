@@ -31,6 +31,14 @@ jobs:
       - name: Install dependencies from public npm registry
         run: npm ci --registry=https://registry.npmjs.org/
 
+      - name: Fetch self-hosted Apache-2.0 Tesseract OCR language data (eng + fra)
+        run: |
+          mkdir -p public/vendor/tessdata
+          curl -fsSL "https://raw.githubusercontent.com/naptha/tessdata/gh-pages/4.0.0_fast/eng.traineddata.gz" -o public/vendor/tessdata/eng.traineddata.gz
+          curl -fsSL "https://raw.githubusercontent.com/naptha/tessdata/gh-pages/4.0.0_fast/fra.traineddata.gz" -o public/vendor/tessdata/fra.traineddata.gz
+          echo "18c1ac52b75e35d44735fb6c2a60acfaf23033524653200738e98f0243edb75b  public/vendor/tessdata/eng.traineddata.gz" | sha256sum -c -
+          echo "9800c70d1db21689e1ee91b5c81fe4c822120fa92cf5f0dab0d2b81b616fd468  public/vendor/tessdata/fra.traineddata.gz" | sha256sum -c -
+
       - name: Typecheck
         run: npm run check
 
