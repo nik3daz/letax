@@ -102,10 +102,10 @@ const CONTEXTUAL_SEQUENCE_RULES: ContextualTriggerRule[] = [
     type: 'ORG',
     score: 0.84,
   },
-  // Organization legal-entity suffixes ("Acme Switzerland GmbH", "Morgan Stanley Capital Management, LLC.", "Horizon Bio SAS")
+  // Organization legal-entity suffixes ("Acme Switzerland GmbH", "UNITED PARCEL SERVICE INC", "Enviva Partners, LP", "Horizon Bio SAS")
   // Strictly single-space (` `) separated so prior table columns ("Mercer Daniel   ", "Payroll ACH   ") are never absorbed!
   {
-    re: /\b([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ0-9&'’-]{1,24}(?: [A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ0-9&][A-Za-zÀ-ÿ0-9&.'’-]{1,24}){0,4},? (?:Inc\.?|LLC\.?|LLP\.?|Corp\.?|Corporation|Ltd\.?|PLC|SASU?|SARL|EURL|SA|SCI|SCP|SELARL|GmbH|BV|AG))\b/g,
+    re: /\b([A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ][A-Za-zÀ-ÿ0-9&'’-]{1,24}(?: [A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ0-9&][A-Za-zÀ-ÿ0-9&.'’-]{1,24}){0,4},? (?:Inc\.?|INC\.?|LLC\.?|LLP\.?|L\.?P\.?|Corp\.?|CORP\.?|Corporation|CORPORATION|Ltd\.?|LTD\.?|PLC|SASU?|SARL|EURL|SA|SCI|SCP|SELARL|GmbH|BV|AG))\b/g,
     type: 'ORG',
     score: 0.87,
   },
@@ -138,13 +138,20 @@ export function runWindowedContextualNer(text: string): Match[] {
         const ctxEnd = Math.min(win.text.length, m.index + m[0].length + 100);
         const nearby = win.text.slice(ctxStart, ctxEnd);
         if (rule.type === 'ORG' && LEGAL_BOILERPLATE_SECTION_RE.test(nearby)) continue;
-        // Skip traded stock/ETF security descriptions in Financial Instrument & Form 1099-B tables ("ALPHABET INC-CL C", "AMAZON COM INC")
-        if (
-          rule.type === 'ORG' &&
-          /^[A-Z0-9 &.-]+$/.test(captured) &&
-          /\b(?:Financial Instrument|NASDAQ|ARCA|NYSE|ETF|COMMON|CUSIP|Noncovered Securities|Description of property)\b/.test(nearby)
-        ) {
-          continue;
+        if (rule.type === 'ORG' && /^(?:Form|Schedule|Line|Box|Part|Section|Item)\b/i.test(captured)) continue;
+        // Skip traded stock/ETF security descriptions in Financial Instrument & Form 1099-B tables ("ALPHABET INC-CL C", "NVDA NVIDIA CORP", "MSFT MICROSOFT CORP")
+        if (rule.type === 'ORG' && /^[A-Z0-9 &.-]+$/.test(captured)) {
+          const lineStart = win.text.lastIndexOf('\n', m.index) + 1;
+          const lineEndIdx = win.text.indexOf('\n', m.index + m[0].length);
+          const sameLine = win.text.slice(lineStart, lineEndIdx < 0 ? win.text.length : lineEndIdx);
+          const isTradeRow =
+            /\b\d{2}\/\d{2}\/\d{2,4}\b/.test(sameLine) && /\$[\d,]+/.test(sameLine);
+          if (
+            isTradeRow ||
+            /\b(?:Financial Instrument|NASDAQ|ARCA|NYSE|ETF|COMMON|CUSIP|Noncovered Securities|Description of property|1d Proceeds|Cost Basis)\b/.test(nearby)
+          ) {
+            continue;
+          }
         }
 
         const innerOffset = m[0].indexOf(captured);

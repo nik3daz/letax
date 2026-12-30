@@ -441,7 +441,7 @@
         {#each overlays as ov (ov.det.id + '_' + Math.round(ov.rect.x) + '_' + Math.round(ov.rect.y))}
           {@const isSelected = session.selectedDetectionId === ov.det.id}
           {@const isRejected = ov.det.status === 'rejected'}
-          {@const boxW = Math.max(8, (ov.rect.w + 3) * scale)}
+          {@const boxW = Math.max(8, (ov.rect.w + 4) * scale)}
           {@const boxH = Math.max(8, (ov.rect.h + 2) * scale)}
           {@const fontSize = Math.min(11, Math.max(7, boxH * 0.58))}
           <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -460,7 +460,7 @@
               e.stopPropagation();
               session.selectedDetectionId = ov.det.id;
             }}
-            style="position: absolute; left: {Math.max(0, (ov.rect.x - 1.5) * scale)}px; top: {Math.max(0, (ov.rect.y - 1) * scale)}px; width: {boxW}px; height: {boxH}px; background: {isRejected ? 'rgba(100,116,139,0.12)' : '#0f172a'}; border: {isSelected ? '2px solid var(--accent)' : isRejected ? '1.5px dashed ' + ov.color : '1px solid rgba(148,163,184,0.45)'}; border-radius: 2px; display: flex; align-items: center; padding: 0 3px; overflow: hidden; cursor: {drawMode ? 'crosshair' : ov.isManual ? 'move' : 'pointer'}; box-sizing: border-box; box-shadow: {isSelected ? '0 0 0 2px rgba(56,189,248,0.35)' : 'none'};"
+            style="position: absolute; left: {Math.max(0, (ov.rect.x - 2) * scale)}px; top: {Math.max(0, (ov.rect.y - 1) * scale)}px; width: {boxW}px; height: {boxH}px; background: {isRejected ? 'rgba(100,116,139,0.12)' : '#0f172a'}; border: {isSelected ? '2px solid var(--accent)' : isRejected ? '1.5px dashed ' + ov.color : '1px solid rgba(148,163,184,0.45)'}; border-radius: 2px; display: flex; align-items: center; padding: 0 3px; overflow: hidden; cursor: {drawMode ? 'crosshair' : ov.isManual ? 'move' : 'pointer'}; box-sizing: border-box; box-shadow: {isSelected ? '0 0 0 2px rgba(56,189,248,0.35)' : 'none'};"
           >
             {#if !isRejected && boxW >= 24 && boxH >= 8}
               <span style="color: #f8fafc; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; font-size: {fontSize}px; line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;">

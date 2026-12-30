@@ -124,13 +124,28 @@ export const ibanBicCardDetector: Detector = {
       });
     }
 
-    // 2. BIC / SWIFT (require nearby BIC/SWIFT/IBAN/RIB/Bank context)
-    const bicContextRe = /\b(?:bic|swift|iban|rib|code\s+banque|identifiant\s+de\s+la\s+banque|bank\s+identifier)\b/i;
+    // 2. BIC / SWIFT (require tight BIC/SWIFT/bank-code context and reject common 8-letter dictionary words like "INSTITUT")
+    const bicStrictContextRe = /\b(?:bic|swift|code\s+banque|identifiant\s+de\s+la\s+banque|bank\s+identifier)\b/i;
+    const bicLooseContextRe = /\b(?:iban|rib)\b/i;
+    const BIC_DICTIONARY_STOPWORDS = new Set([
+      'INSTITUT', 'SECURITY', 'POSITION', 'IDENTITY', 'ACTIVITY', 'PRIORITY', 'BENEFITS', 'CREDITED',
+      'DEPOSITS', 'INTEREST', 'BUSINESS', 'RESIDENT', 'ACCIDENT', 'EVIDENCE', 'DOCUMENT', 'ELEMENTS',
+      'GENERALE', 'CENTRALE', 'VERIFIED', 'CERTIFIE', 'MODIFIED', 'NOTIFIED', 'SPECIFIE', 'QUALIFIE',
+      'CAPITALE', 'MONETARY', 'VALIDITY', 'CAPACITY', 'QUANTITY', 'FACILITY', 'MAJORITY', 'MINORITY',
+      'OPTIONAL', 'INTERNAL', 'EXTERNAL', 'REVENUES', 'CREDITOR', 'DIRECTLY', 'ADVISORY', 'ACCOUNTS',
+    ]);
     const bicRe = /\b[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?\b/g;
     while ((m = bicRe.exec(text)) !== null) {
+      if (BIC_DICTIONARY_STOPWORDS.has(m[0])) continue;
       const cc = m[0].slice(4, 6);
       if (!IBAN_COUNTRY_LEN[cc] && cc !== 'US' && cc !== 'CA') continue;
-      if (hasNearbyKeyword(unit, m.index, m.index + m[0].length, bicContextRe, 64, 32)) {
+      const hasStrictBicCtx = hasNearbyKeyword(unit, m.index, m.index + m[0].length, bicStrictContextRe, 64, 32);
+      // Only accept loose IBAN/RIB context on the SAME line (prevents page-header "IBAN" matching an org name 2 lines down)
+      const lineStart = text.lastIndexOf('\n', m.index) + 1;
+      const lineEndIdx = text.indexOf('\n', m.index + m[0].length);
+      const sameLine = text.slice(lineStart, lineEndIdx < 0 ? text.length : lineEndIdx);
+      const hasSameLineIbanCtx = bicLooseContextRe.test(sameLine);
+      if (hasStrictBicCtx || hasSameLineIbanCtx) {
         out.push({ start: m.index, end: m.index + m[0].length, type: 'BIC', score: 0.9, detector: this.name });
       }
     }
@@ -199,19 +214,28 @@ export const phoneDetector: Detector = {
         if (prevCh === '-' && !trimmed.startsWith('+')) continue;
         if (/[0-9]/.test(nextCh) || /^[.,]\d/.test(nextTwo)) continue;
 
-        // 3. Reject decimal floats ("139.751128", "0.790832662") and ISO dates ("2025-03-17")
+        // 3. Reject decimal floats ("139.751128", "0.790832662"), ISO dates ("2025-03-17"), and flattened PDF comb-field single-spaced digits ("1 2 3 4 5 6 7 8 9")
         if (/^\d+\.\d+$/.test(trimmed)) continue;
         if (/\b(?:19|20)\d{2}-\d{2}-\d{2}\b/.test(raw)) continue;
+        if (/^\d(?: \d){5,}$/.test(trimmed)) continue;
 
-        // 4. Skip currency symbols, SSN/EIN shapes, account numbers ("Compte 12345678 90"), and legal/helpline disclaimers
+        // 4. Skip currency symbols, SSN/EIN/ZIP+4 shapes, account numbers ("Compte 12345678 90"), and legal/helpline disclaimers
         const around = text.slice(Math.max(0, start - 90), Math.min(text.length, end + 30));
         const beforeShort = text.slice(Math.max(0, start - 24), start);
         if (/[$€]/.test(text.slice(Math.max(0, start - 4), Math.min(text.length, end + 4)))) continue;
-        if (/^\d{3}-\d{2}-\d{4}$/.test(trimmed) || /^\d{2}-\d{7}$/.test(trimmed)) continue;
+        if (/^\d{3}-\d{2}-\d{4}$/.test(trimmed) || /^\d{2}\s*-\s*\d{7}$/.test(trimmed)) continue;
+        // Reject US ZIP+4 codes ("30328 - 0000", "75379-9060", "40233-500 5") — never a phone number!
+        if (/^\d{5}\s*-\s*\d[\d ]{2,5}\d$/.test(trimmed)) continue;
         if (/\b(?:compte|account|acct|contrat|police|mandat|fip|avis|rcs|siren|siret|num[eé]ro)\s*(?:n[°o])?\s*:?\s*$/i.test(beforeShort)) continue;
         if (BOILERPLATE_LEGAL_RE.test(around)) continue;
-        // Skip public toll-free tax/institution numbers (FR 080x, US 1-800/877/888)
-        if (/^(?:080\d|1[- ]?8(?:00|77|88|66|55|44|33))\b/.test(trimmed)) continue;
+        // Skip public toll-free/tax helplines (FR 0 80x / 0 810 / 0 811 DGFiP numbers, US 1-800/877/888)
+        const compactPhone = trimmed.replace(/[\s.-]/g, '');
+        if (
+          /^(?:(?:\+?33)?0?8(?:0\d|1[01])\d{6}|18(?:00|77|88|66|55|44|33)\d{7})$/.test(compactPhone) ||
+          /^(?:0\s*8(?:0\d|1[01])|1[- ]?8(?:00|77|88|66|55|44|33))\b/.test(trimmed)
+        ) {
+          continue;
+        }
 
         // 5. Bare contiguous integer strings (e.g. 9-digit security Conids "238760476") require an explicit phone label
         const nearPhoneLabel = hasNearbyKeyword(unit, start, end, PHONE_LABEL_RE, 48, 16);
@@ -232,6 +256,8 @@ export const phoneDetector: Detector = {
       const prevCh = m.index > 0 ? text[m.index - 1] : '';
       const nextTwo = text.slice(m.index + m[0].length, m.index + m[0].length + 2);
       if (/[0-9.,-]/.test(prevCh) || /^[.,]\d/.test(nextTwo)) continue;
+      const compactFb = m[0].replace(/[\s.-]/g, '');
+      if (/^(?:(?:\+?33)?0?8(?:0\d|1[01])\d{6})$/.test(compactFb)) continue;
       const around = text.slice(Math.max(0, m.index - 90), Math.min(text.length, m.index + m[0].length + 30));
       if (BOILERPLATE_LEGAL_RE.test(around)) continue;
       seen.add(key);
@@ -257,8 +283,14 @@ export const dobDetector: Detector = {
     const numericDateRe =
       /\b(?:\d{4}[/-](?:0[1-9]|1[0-2])[/-](?:0[1-9]|[12]\d|3[01])|(?:0?[1-9]|[12]\d|3[01])[/. -](?:0?[1-9]|1[0-2])[/. -](?:19\d{2}|20[0-2]\d)|(?:0?[1-9]|1[0-2])[/-](?:0?[1-9]|[12]\d|3[01])[/-](?:19\d{2}|20[0-2]\d))\b/g;
 
+    const isStaticEligibilityCutoff = (idx: number): boolean => {
+      const pre = text.slice(Math.max(0, idx - 26), idx);
+      return /\bborn\s+(?:before|after|on\s+or\s+before|on\s+or\s+after)\s+$/i.test(pre);
+    };
+
     let m: RegExpExecArray | null;
     while ((m = numericDateRe.exec(text)) !== null) {
+      if (isStaticEligibilityCutoff(m.index)) continue;
       if (hasNearbyKeyword(unit, m.index, m.index + m[0].length, DOB_CONTEXT_RE, 64, 24)) {
         out.push({ start: m.index, end: m.index + m[0].length, type: 'DOB', score: 0.95, detector: this.name });
       }
@@ -269,6 +301,7 @@ export const dobDetector: Detector = {
       'gi',
     );
     while ((m = wordDateRe.exec(text)) !== null) {
+      if (isStaticEligibilityCutoff(m.index)) continue;
       if (hasNearbyKeyword(unit, m.index, m.index + m[0].length, DOB_CONTEXT_RE, 64, 24)) {
         out.push({ start: m.index, end: m.index + m[0].length, type: 'DOB', score: 0.95, detector: this.name });
       }
@@ -290,9 +323,9 @@ export const intlAddressAndIdDetector: Detector = {
     const out: Match[] = [];
     const text = unit.text;
 
-    // 1. Germanic / Swiss street + house number ("Bahnhofstrasse 25", "Europa-Platz 1", "Hauptstraße 12a")
+    // 1. Germanic / Swiss / compound street + house number ("Bahnhofstrasse 25", "Europa-Platz 1", "Samplestreet 1")
     const deChStreetRe =
-      /\b[A-ZÄÖÜ][A-Za-zÄÖÜäöüß-]*(?:[Ss]trasse|[Ss]traße|[Pp]latz|[Ww]eg|[Gg]asse|[Aa]llee|[Qq]uai|[Rr]ing|[Dd]amm|[Uu]fer|[Ss]teig)[ \t]+\d{1,4}[a-zA-Z]?\b/g;
+      /\b[A-ZÄÖÜ][A-Za-zÄÖÜäöüß-]*(?:[Ss]trasse|[Ss]traße|[Ss]treet|[Pp]latz|[Ww]eg|[Gg]asse|[Aa]llee|[Qq]uai|[Rr]ing|[Dd]amm|[Uu]fer|[Ss]teig)[ \t]+\d{1,4}[a-zA-Z]?\b/g;
     let m: RegExpExecArray | null;
     while ((m = deChStreetRe.exec(text)) !== null) {
       out.push({ start: m.index, end: m.index + m[0].length, type: 'ADDRESS', score: 0.93, detector: this.name });

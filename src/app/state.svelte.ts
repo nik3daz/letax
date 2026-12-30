@@ -88,6 +88,8 @@ class LetaxSessionState {
     downloadProgress: 0,
   });
   nerScanning = $state<boolean>(false);
+  nerScanProgress = $state<{ completed: number; total: number } | null>(null);
+  private nerScanGeneration = 0;
   extraNerMatchesByUnit = $state<Map<string, Match[]>>(new Map());
 
   // Persistent privacy-safe manual-edit telemetry log count
@@ -242,7 +244,7 @@ class LetaxSessionState {
       const finalStatus = await worker.warmBackgroundStandardTier(ortWasmPath);
       this.nerStatus = finalStatus;
       if (finalStatus.activeTier === 'standard' && this.docs.length > 0) {
-        await this.runOnnxNerOnCurrentDocs();
+        void this.runOnnxNerOnCurrentDocs();
       }
     } catch {
       // Graceful fallback to deterministic rules
@@ -253,25 +255,45 @@ class LetaxSessionState {
 
   async runOnnxNerOnCurrentDocs(): Promise<void> {
     if (this.nerStatus.activeTier !== 'standard') return;
-    const pageUnits = this.allUnits.filter(
-      (u) => u.kind === 'page' && u.text.trim().length > 0 && !this.extraNerMatchesByUnit.has(u.id),
-    );
-    if (pageUnits.length === 0) return;
+    const pendingUnits = this.allUnits
+      .filter((u) => u.kind === 'page' && u.text.trim().length > 0 && !this.extraNerMatchesByUnit.has(u.id))
+      .sort((a, b) => (a.page ?? 0) - (b.page ?? 0));
+    if (pendingUnits.length === 0) return;
 
+    const gen = ++this.nerScanGeneration;
     this.nerScanning = true;
+    this.nerScanProgress = { completed: 0, total: pendingUnits.length };
+
     try {
       const worker = getNerWorker();
-      const res = await worker.inferUnits(pageUnits.map((u) => ({ id: u.id, text: u.text })));
-      const nextMap = new Map(this.extraNerMatchesByUnit);
-      for (const r of res) {
-        nextMap.set(r.unitId, r.matches);
+      for (let i = 0; i < pendingUnits.length; i++) {
+        if (this.nerScanGeneration !== gen) return;
+        const unit = pendingUnits[i];
+        const res = await worker.inferUnits([{ id: unit.id, text: unit.text, page: unit.page }]);
+        if (this.nerScanGeneration !== gen) return;
+
+        const nextMap = new Map(this.extraNerMatchesByUnit);
+        let addedAny = false;
+        for (const r of res) {
+          nextMap.set(r.unitId, r.matches);
+          if (r.matches.length > 0) addedAny = true;
+        }
+        this.extraNerMatchesByUnit = nextMap;
+        this.nerScanProgress = { completed: i + 1, total: pendingUnits.length };
+        if (addedAny) {
+          this.recomputeDetectionsAndEntities();
+        }
       }
-      this.extraNerMatchesByUnit = nextMap;
-      this.recomputeDetectionsAndEntities();
+      if (this.nerScanGeneration === gen) {
+        this.statusMessage = `Loaded ${this.docs.length} document(s) · ${this.detections.length} PII span(s) detected across ${this.entities.length} entities.`;
+      }
     } catch {
       // Keep deterministic detections intact if worker inference fails
     } finally {
-      this.nerScanning = false;
+      if (this.nerScanGeneration === gen) {
+        this.nerScanning = false;
+        this.nerScanProgress = null;
+      }
     }
   }
 
@@ -569,21 +591,17 @@ class LetaxSessionState {
         current: total,
         total,
         fileName: `${this.docs.length} file(s)`,
-        stage:
-          this.nerStatus.activeTier === 'standard'
-            ? 'Running local AI privacy check'
-            : 'Scanning for sensitive info',
+        stage: 'Scanning for sensitive info',
       };
-      this.statusMessage =
-        this.nerStatus.activeTier === 'standard'
-          ? `Running local AI privacy scan on ${this.docs.length} document(s)…`
-          : `Scanning ${this.docs.length} document(s) for sensitive info…`;
+      this.statusMessage = `Scanning ${this.docs.length} document(s) for sensitive info…`;
       await this.yieldPaint();
 
+      // Run Layer 1+2 deterministic detection immediately (< 0.2s) so the UI is interactive right away
+      this.recomputeDetectionsAndEntities();
+
+      // Stream Layer 3 ONNX NER asynchronously page-by-page (Page 1 first) without blocking the UI
       if (this.nerStatus.activeTier === 'standard') {
-        await this.runOnnxNerOnCurrentDocs();
-      } else {
-        this.recomputeDetectionsAndEntities();
+        void this.runOnnxNerOnCurrentDocs();
       }
       const vStatus = await defaultVault.getStatus().catch(() => ({ unlocked: false }));
       if (vStatus.unlocked) {
@@ -608,6 +626,9 @@ class LetaxSessionState {
   }
 
   removeDocument(docId: string): void {
+    this.nerScanGeneration++;
+    this.nerScanning = false;
+    this.nerScanProgress = null;
     this.docs = this.docs.filter((d) => d.ingested.meta.id !== docId);
     this.detections = this.detections.filter((d) => d.docId !== docId);
     if (this.selectedDocId === docId) {
@@ -868,6 +889,9 @@ class LetaxSessionState {
   }
 
   clearSession(): void {
+    this.nerScanGeneration++;
+    this.nerScanning = false;
+    this.nerScanProgress = null;
     this.docs = [];
     this.selectedDocId = null;
     this.selectedPage = 0;

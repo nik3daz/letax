@@ -62,6 +62,9 @@ function inferRoleFromContext(det: Detection, unit?: TextUnit): Role {
   if (det.type === 'PTIN' || /\b(?:preparer|ptin|prepared\s+by|cabinet\s+comptable)\b/i.test(ctx)) {
     return 'PREPARER';
   }
+  if (/\b(?:designee)\b/i.test(ctx)) {
+    return 'OTHER';
+  }
   if (det.type === 'IBAN' || det.type === 'BIC' || det.type === 'ROUTING' || det.type === 'BANK_ACCOUNT' || det.type === 'CARD') {
     return 'BANK';
   }

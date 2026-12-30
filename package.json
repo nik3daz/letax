@@ -1,7 +1,7 @@
 {
   "name": "letax",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local-only, browser-based tax document anonymizer for LLM workflows",
   "license": "MIT",
   "type": "module",

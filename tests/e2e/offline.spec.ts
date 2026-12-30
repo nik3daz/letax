@@ -27,7 +27,8 @@ test('Simple Mode (Danielle) & Debug/Advanced 4-step offline E2E with zero non-H
 
   await page.goto('/');
 
-  // 1. Verify default Simple Mode is clean and non-technical (only 3 steps, no Vault/CSP/SALY clutter)
+  // 1. Verify default Simple Mode is clean and non-technical (only 3 steps, discreet version badge, no Vault/CSP/SALY clutter)
+  await expect(page.getByText(/^v\d+\.\d+\.\d+$/)).toBeVisible();
   await expect(page.getByRole('button', { name: '1. Add Files', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '2. Review & Draw', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '3. Download & Copy', exact: true })).toBeVisible();
@@ -77,6 +78,19 @@ test('Simple Mode (Danielle) & Debug/Advanced 4-step offline E2E with zero non-H
   await expect(page.getByRole('button', { name: /Download All 3 Redacted PDFs/ })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Copy Text for ChatGPT / Gemini', exact: true })).toBeEnabled();
   await expect(page.getByRole('button', { name: /Download Edit Log \(\d+\)/ })).toBeVisible();
+
+  // Verify advisory (non-blocking) safety check: un-redacting an item shows warnings but STILL allows Download & Copy
+  await page.getByRole('button', { name: '2. Review & Draw', exact: true }).click();
+  await page.locator('aside button', { hasText: 'Un-redact' }).first().click();
+  await page.getByRole('button', { name: '3. Download & Copy', exact: true }).click();
+  await expect(page.getByText(/Heads up — safety check spotted/)).toBeVisible();
+  await expect(page.getByRole('button', { name: /Download All 3 Redacted PDFs/ })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Copy Text for ChatGPT / Gemini', exact: true })).toBeEnabled();
+  // Re-hide so Debug Mode gate assertion below sees clean state
+  await page.getByRole('button', { name: '2. Review & Draw', exact: true }).click();
+  await page.locator('aside').getByText(/Show \d+ un-redacted/i).click();
+  await page.locator('aside').getByRole('button', { name: 'Hide', exact: true }).first().click();
+  await page.getByRole('button', { name: '3. Download & Copy', exact: true }).click();
 
   // Toggle Debug Mode back ON to verify full M5c–M10 advanced controls still work offline
   await page.getByRole('button', { name: 'Debug', exact: true }).click();

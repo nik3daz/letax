@@ -1,6 +1,7 @@
 import type { Match, TextUnit } from '../../core/types';
 import { hasNearbyKeyword, type Detector } from '../detector';
 import {
+  frRibValid,
   frTaxIdShape,
   frVatValid,
   nirBody13Valid,
@@ -173,6 +174,21 @@ export const frTaxIdDetector: Detector = {
       out.push({ start: valStart, end: valStart + val.length, type: 'BANK_ACCOUNT', score: 0.96, detector: this.name });
     }
 
+    // 7d2. Checksum-validated French National RIB row: banque (5) + guichet (5) + compte (11) + clé RIB (2)
+    //      Matches single-space OR multi-space PDF table rows ("30003   01098   00050794983   80") with mod-97 certainty!
+    const frRibRowRe = /(?<![0-9A-Za-z])(\d{5})[ \t]{1,6}(\d{5})[ \t]{1,6}([0-9A-Z]{11})[ \t]{1,6}(\d{2})(?![0-9A-Za-z])/g;
+    while ((m = frRibRowRe.exec(text)) !== null) {
+      if (frRibValid(m[1], m[2], m[3], m[4])) {
+        out.push({
+          start: m.index,
+          end: m.index + m[0].length,
+          type: 'BANK_ACCOUNT',
+          score: 0.99,
+          detector: this.name,
+        });
+      }
+    }
+
     // 7e. DGFiP 2D-DOC barcode font text rows (20..32-char uppercase A-P barcode glyph blocks on 2D-DOC pages)
     if (/\b2D-DOC\b/.test(text)) {
       const twoDDocRowRe = /\b[A-P]{20,32}(?: [A-P]{20,32})+\b/g;
@@ -192,6 +208,14 @@ const NON_COMMUNE_TOKENS = new Set([
   'EUR', 'USD', 'CHF', 'GBP', 'TTC', 'NET', 'BRUT', 'TOTAL', 'IMPOT', 'AVIS', 'CERFA', 'BNC', 'BIC',
   'TAX', 'ID', 'NUMBER', 'PLAFOND', 'EPARGNE', 'RETRAITE', 'DATE', 'PAIEMENT', 'SALAIRE', 'REVENU',
   'SOLDE', 'CODE', 'BOX', 'LINE', 'PAGE', 'FORM', 'MONTANT', 'PART', 'PAYER', 'BASE', 'TAUX', 'CS',
+  // Equity, quantity, and English/French tax nouns that follow 5-digit numbers ("10000 UNITS", "25000 SHARES")
+  'UNITS', 'UNIT', 'SHARES', 'SHARE', 'STOCK', 'STOCKS', 'BONDS', 'OPTIONS', 'DOLLARS', 'EUROS',
+  'FRANCS', 'POUNDS', 'PER', 'YEAR', 'YEARS', 'DAYS', 'MONTHS', 'HOURS', 'MILES', 'PERCENT', 'ACTIONS',
+  'PARTS', 'TITRES', 'POINTS', 'HEURES', 'JOURS', 'MOIS', 'ANS', 'WITH', 'FROM', 'ONLY', 'EACH', 'PLUS',
+  'LESS', 'MIN', 'MAX', 'REF', 'NO', 'NUM', 'STATE', 'FEDERAL', 'LOCAL', 'TAXES', 'WAGES', 'INCOME',
+  'LOSS', 'GAIN', 'CREDIT', 'REFUND', 'DUE', 'OWED', 'PAID', 'VALUE', 'RATE', 'LIMIT', 'CAP', 'FLOOR',
+  'SCHEDULE', 'SAMPLE', 'TEST', 'NOTE', 'NOTES', 'ITEM', 'ITEMS', 'SECTION', 'SUBTOTAL', 'GROSS',
+  'ANNUAL', 'MONTHLY', 'WEEKLY',
 ]);
 
 export const frAddressPostalDetector: Detector = {

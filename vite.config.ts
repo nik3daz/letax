@@ -1,6 +1,63 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, relative, resolve } from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { copyVendorAssets, stripCdnUrls } from './scripts/copy-vendor-assets.mjs';
+
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
+
+const LOCAL_CORPUS_ROOT = resolve(process.cwd(), 'examples/2025/stress-corpus');
+
+function listLocalCorpusFiles(): Array<{ name: string; size: number }> {
+  if (!existsSync(LOCAL_CORPUS_ROOT)) return [];
+  const out: Array<{ name: string; size: number }> = [];
+  const allowed = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.xlsx']);
+  for (const entry of readdirSync(LOCAL_CORPUS_ROOT).sort()) {
+    if (entry.startsWith('.')) continue;
+    const full = join(LOCAL_CORPUS_ROOT, entry);
+    const st = statSync(full);
+    if (st.isFile() && allowed.has(extname(entry).toLowerCase())) {
+      out.push({ name: entry, size: st.size });
+    }
+  }
+  return out;
+}
+
+function attachLocalCorpusMiddleware(middlewares: { use: (fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void) => void }) {
+  middlewares.use((req, res, next) => {
+    const rawUrl = req.url ?? '';
+    if (rawUrl === '/__local_corpus/list' || rawUrl.startsWith('/__local_corpus/list?')) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({ files: listLocalCorpusFiles() }));
+      return;
+    }
+    if (rawUrl.startsWith('/__local_corpus/file?')) {
+      const urlObj = new URL(rawUrl, 'http://localhost');
+      const name = urlObj.searchParams.get('name') ?? '';
+      const candidate = resolve(LOCAL_CORPUS_ROOT, name);
+      const rel = relative(LOCAL_CORPUS_ROOT, candidate);
+      if (!name || rel.startsWith('..') || rel.includes('/') || rel.includes('\\') || !existsSync(candidate)) {
+        res.statusCode = 404;
+        res.end('Not found');
+        return;
+      }
+      const ext = extname(candidate).toLowerCase();
+      const mime =
+        ext === '.pdf'
+          ? 'application/pdf'
+          : ext === '.png'
+            ? 'image/png'
+            : ext === '.xlsx'
+              ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+              : 'application/octet-stream';
+      res.setHeader('Content-Type', mime);
+      res.end(readFileSync(candidate));
+      return;
+    }
+    next();
+  });
+}
 
 const CSP_HEADER = [
   "default-src 'self'",
@@ -33,6 +90,9 @@ const stripCdnPlugin = {
 // Relative base so the same build works on GitHub Pages (/letax/) and localhost.
 export default defineConfig({
   base: './',
+  define: {
+    __LETAX_VERSION__: JSON.stringify(pkg.version),
+  },
   server: {
     headers: {
       'Content-Security-Policy': CSP_HEADER,
@@ -49,6 +109,17 @@ export default defineConfig({
       name: 'letax-copy-vendor-assets',
       buildStart() {
         copyVendorAssets();
+      },
+    },
+    {
+      // Strictly local-only dev/preview middleware for loading stress-corpus examples in Debug Mode.
+      // Never copied into dist/ and never deployed to GitHub Pages!
+      name: 'letax-local-corpus-server',
+      configureServer(server: { middlewares: { use: (fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void) => void } }) {
+        attachLocalCorpusMiddleware(server.middlewares);
+      },
+      configurePreviewServer(server: { middlewares: { use: (fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void) => void } }) {
+        attachLocalCorpusMiddleware(server.middlewares);
       },
     },
     stripCdnPlugin,

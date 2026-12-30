@@ -106,10 +106,10 @@ const EIN_PREFIXES = new Set(
   ).split(' '),
 );
 
-export function einValid(raw: string): boolean {
+export function einValid(raw: string, allowZeroSuffix = false): boolean {
   const d = digitsOnly(raw);
   if (d.length !== 9) return false;
-  if (d.slice(2) === '0000000') return false;
+  if (!allowZeroSuffix && d.slice(2) === '0000000') return false;
   return EIN_PREFIXES.has(d.slice(0, 2));
 }
 
@@ -184,4 +184,30 @@ export function frVatValid(raw: string): boolean {
   if (!sirenValid(m[2])) return false;
   const siren = Number(m[2]);
   return (12 + 3 * (siren % 97)) % 97 === Number(m[1]);
+}
+
+const FR_RIB_LETTER_MAP: Record<string, string> = {
+  A: '1', J: '1',
+  B: '2', K: '2', S: '2',
+  C: '3', L: '3', T: '3',
+  D: '4', M: '4', U: '4',
+  E: '5', N: '5', V: '5',
+  F: '6', O: '6', W: '6',
+  G: '7', P: '7', X: '7',
+  H: '8', Q: '8', Y: '8',
+  I: '9', R: '9', Z: '9',
+};
+
+/** French national RIB (NF Z63-010): 5-digit bank + 5-digit branch + 11-char account + 2-digit mod-97 key. */
+export function frRibValid(bank: string, branch: string, account: string, key: string): boolean {
+  if (!/^\d{5}$/.test(bank) || !/^\d{5}$/.test(branch) || !/^[0-9A-Z]{11}$/i.test(account) || !/^\d{2}$/.test(key)) {
+    return false;
+  }
+  const keyNum = Number(key);
+  if (keyNum < 1 || keyNum > 97) return false;
+  const acctDigits = account
+    .toUpperCase()
+    .replace(/[A-Z]/g, (ch) => FR_RIB_LETTER_MAP[ch] ?? '0');
+  const rem = (89n * BigInt(bank) + 15n * BigInt(branch) + 3n * BigInt(acctDigits)) % 97n;
+  return 97 - Number(rem) === keyNum;
 }

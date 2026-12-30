@@ -1,4 +1,6 @@
 import type { Match, PiiType } from '../core/types';
+import { isKnownGivenName } from './gazetteer';
+import type { TextWindow } from './ner';
 
 export interface RawOnnxTokenPrediction {
   entity?: string;
@@ -48,7 +50,135 @@ const TAX_STOPWORDS = new Set([
   'symbol', 'cusip', 'covered', 'noncovered', 'securities', 'federal', 'state', 'withheld', 'social security',
   'medicare', 'bulletin', 'paie', 'avis', 'cotisations', 'retraite', 'chomage', 'sante', 'famille', 'cadre',
   'non', 'oui', 'yes', 'no', 'na', 'n/a', 'bat', 'na bat na', 'part', 'total long term',
+  // Tax/retirement plans, regulatory acronyms & common form terms often misclassified by multilingual NER
+  'keogh', 'ira', 'roth', 'sep', 'simple', '401k', '403b', '457b', 'hsa', 'msa', 'fsa', 'cobra', 'erisa',
+  'fica', 'futa', 'suta', 'amt', 'qbi', 'ptp', 'reit', 'mlp', 'etf', 'sipc', 'finra', 'fdic', 'sec',
+  'statutory', 'payroll', 'biweekly', 'unitholder', 'shareholder', 'partner', 'partnership', 'turbotax',
+  'off', 'www', 'http', 'https', 'com', 'org', 'gov',
 ]);
+
+/** Single words that multilingual NER frequently mistakes for CITY/LOC/ADDRESS on tax & banking forms. */
+const NON_ADDRESS_SINGLE_WORDS = new Set([
+  'enclosed', 'swift', 'central', 'sample', 'online', 'access', 'general', 'national', 'international',
+  'standard', 'common', 'direct', 'private', 'public', 'current', 'prior', 'annual', 'monthly', 'weekly',
+  'hourly', 'original', 'amended', 'supplemental', 'additional', 'consolidated', 'qualified', 'nonqualified',
+  'deferred', 'important', 'notice', 'package', 'schedule', 'partners', 'investment', 'brokerage', 'transfer',
+  'transferred', 'dividend', 'capital', 'retirement', 'pension', 'benefit', 'benefits', 'deduction',
+  'deductions', 'credit', 'credits', 'refund', 'balance', 'payment', 'payments', 'deposit', 'checking',
+  'savings', 'branch', 'bic', 'iban', 'rib', 'adresse', 'domicile', 'lieu', 'commune', 'departement',
+  'département', 'region', 'région', 'centre', 'service', 'direction', 'republique', 'république',
+  'imposition', 'declaration', 'déclaration', 'banque', 'compte', 'titulaire', 'identifiant', 'reference',
+  'référence', 'entreprise', 'etablissement', 'établissement', 'cotisation', 'fonciere', 'foncière', 'essoc',
+]);
+
+const BOILERPLATE_HEADING_RE =
+  /\b(?:partner'?s\s+instructions\s+for\s+schedule|instructions\s+for\s+(?:recipient|employee|payer|form|schedule)|general\s+instructions|specific\s+instructions|salary\s+statement\s+guide|frequently\s+asked\s+questions|terms\s+and\s+conditions|legal\s+notices?|notes\/legal\s+notes|renseignements\s+utiles|informations\s+compl[eé]mentaires|notice\s+explicative|pour\s+comprendre\s+votre\s+avis|explications\s+relatives|mentions\s+l[eé]gales|conditions\s+g[eé]n[eé]rales|comment\s+lire\s+votre)\b/i;
+
+/**
+ * Identify dense legal/instruction/guide pages where running slow in-browser ONNX NER adds 10-30s
+ * of latency with zero real client PII (Layer 1+2 rules + cross-page propagation STILL run on every page!).
+ * Never skips Page 0 (first page of a document).
+ */
+export function isLikelyBoilerplateInstructionPage(text: string, pageIndex?: number): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+
+  // Always skip brokerage "Notes/Legal Notes" & "Codes" pages
+  if (/^(?:Notes\/Legal Notes|Codes)\b/.test(trimmed)) return true;
+
+  // Never skip Page 1 of any document (where primary taxpayer/recipient info lives)
+  if (pageIndex === undefined || pageIndex === 0) return false;
+
+  // Skip explicit instruction/guide pages on pages 2+ when text is dense prose
+  const head = trimmed.slice(0, 450);
+  if (trimmed.length >= 900 && BOILERPLATE_HEADING_RE.test(head)) return true;
+
+  // Skip dense French tax-notice numbered footnote walls ("(13) Intercommunalité...", "(14) ...", 5+ numbered notes)
+  if (trimmed.length >= 1500) {
+    const numberedNotes = trimmed.match(/\(\d{1,2}\)\s+[A-ZÀ-ÿa-zà-ÿ]{3,}/g);
+    if (numberedNotes && numberedNotes.length >= 5) return true;
+  }
+
+  // Skip broken-kerning guide pages (e.g. "S a l a r y  s t a t e m e n t  g u i d e") where >38% of tokens
+  // are 1-2 character letter fragments and text is dense explanatory copy
+  if (trimmed.length >= 900) {
+    const words = trimmed.split(/\s+/);
+    if (words.length >= 140) {
+      let shortAlpha = 0;
+      for (const w of words) {
+        if (w.length <= 2 && /^[A-Za-zÀ-ÿ]+$/.test(w)) shortAlpha++;
+      }
+      if (shortAlpha / words.length >= 0.38) return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Split page text into overlapping ONNX windows bounded by BOTH character count and word count,
+ * so normal prose runs ~40% fewer forward passes (1200 chars) while weird spaced-kerning PDFs
+ * never exceed the transformer's 512-token context limit.
+ */
+export function splitTextIntoOnnxWindows(
+  text: string,
+  maxChars = 1200,
+  maxWords = 200,
+  overlapChars = 140,
+  maxWindows = 6,
+): TextWindow[] {
+  if (!text.trim()) return [];
+
+  const windows: TextWindow[] = [];
+  let pos = 0;
+  let idx = 0;
+
+  while (pos < text.length && idx < maxWindows) {
+    let end = Math.min(text.length, pos + maxChars);
+
+    // Enforce maxWords ceiling within [pos, end) so spaced-kerning text stays safely under 512 subword tokens
+    let wordCount = 0;
+    let inWord = false;
+    for (let i = pos; i < end; i++) {
+      const isWs = /\s/.test(text[i]);
+      if (!isWs && !inWord) {
+        inWord = true;
+        wordCount++;
+        if (wordCount > maxWords) {
+          end = i;
+          break;
+        }
+      } else if (isWs) {
+        inWord = false;
+      }
+    }
+
+    if (end < text.length) {
+      const ws = text.lastIndexOf(' ', end);
+      if (ws > pos + Math.floor((end - pos) * 0.55)) {
+        end = ws;
+      }
+    }
+
+    windows.push({
+      windowIndex: idx++,
+      charOffset: pos,
+      text: text.slice(pos, end),
+    });
+
+    if (end >= text.length) break;
+    const minAdvance = Math.max(80, Math.floor((end - pos) * 0.6));
+    let nextPos = Math.max(pos + minAdvance, end - overlapChars);
+    const nextWs = text.indexOf(' ', nextPos);
+    if (nextWs > pos && nextWs < end) {
+      nextPos = nextWs + 1;
+    }
+    if (nextPos <= pos) nextPos = end;
+    pos = nextPos;
+  }
+
+  return windows;
+}
 
 /**
  * Guard: never allow ONNX NER to redact standalone financial amounts, percentages, quantities,
@@ -64,6 +194,65 @@ function looksLikeProtectedNumberOrAmount(raw: string): boolean {
   // ISO or slash date ("2025-09-03", "11/15/17", "05/07/2024")
   if (/^\d{1,4}[/-]\d{1,2}[/-]\d{2,4}$/.test(s)) return true;
   return false;
+}
+
+/** Basic format sanity gate per PII type so noisy multilingual ONNX emissions never leak garbage labels. */
+function passesOnnxFormatSanity(type: PiiType, raw: string, score: number): boolean {
+  const lower = raw.toLowerCase();
+  const digitCount = (raw.match(/\d/g) ?? []).length;
+
+  switch (type) {
+    case 'EMAIL':
+      // Must actually look like an email address (blocks "transferred", "www", "edwardjones")
+      return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(raw);
+    case 'SSN':
+      // Must contain at least 4 digits (blocks "MS", "SS", etc.)
+      return digitCount >= 4;
+    case 'CARD':
+      return digitCount >= 12;
+    case 'ID_OTHER':
+    case 'BANK_ACCOUNT':
+      // Must contain at least 2 digits (blocks "OF", "OPR", "PKWY NE")
+      if (digitCount < 2) return false;
+      // Reject copyright notices ("© 2025 EDWARD D") and Month+Year dates ("DEC 2026", "MAY 2025")
+      if (raw.includes('©') || /\bcopyright\b/i.test(raw)) return false;
+      if (/^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|janv|f[eé]vr|avr|juil|ao[uû]t|d[eé]c)[a-z]*\.?\s+(?:19|20)\d{2}$/i.test(raw)) {
+        return false;
+      }
+      return true;
+    case 'PHONE': {
+      if (digitCount < 7) return false;
+      // Reject US ZIP+4 shapes ("30328 - 0000", "75379-9060")
+      if (/^\d{5}\s*-\s*\d{4}$/.test(raw)) return false;
+      // Reject FR public tax helplines (including spaced "0 809 401 401" / "0 811 368 368") & US 1-800/877/888
+      const compact = raw.replace(/[\s.-]/g, '');
+      if (/^(?:(?:\+?33)?0?8(?:0\d|1[01])\d{6}|(?:\+?1)?8(?:00|77|88|66|55|44|33)\d{7})$/.test(compact)) {
+        return false;
+      }
+      return true;
+    }
+    case 'ADDRESS': {
+      if (NON_ADDRESS_SINGLE_WORDS.has(lower)) return false;
+      const isSingleWordNoDigits = !/[\s\d]/.test(raw);
+      if (isSingleWordNoDigits) {
+        // Must be capitalized (drops lowercase "enclosed") and not a common given name (drops "Edward" from "Edward Jones")
+        if (!/^[A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ]/.test(raw)) return false;
+        if (raw.length < 4) return false;
+        if (isKnownGivenName(raw)) return false;
+        if (score < 0.78) return false;
+      }
+      return true;
+    }
+    case 'PERSON': {
+      if (/\d/.test(raw)) return false;
+      // Require higher confidence for bare single-word PERSON guesses (drops noisy "Keogh" @ 0.75)
+      const isSingleWord = !/\s/.test(raw);
+      if (isSingleWord && (raw.length < 3 || score < 0.80)) return false;
+      return true;
+    }
+    default:
+      return true;
+  }
 }
 
 interface RawSpan {
@@ -213,12 +402,11 @@ export function mapOnnxTokenPredictionsToMatches(
     // Never touch standalone financial amounts, decimals, dates, or percentages
     if (looksLikeProtectedNumberOrAmount(raw)) continue;
 
-    // Never redact toll-free tax/broker helplines
-    if (sp.piiType === 'PHONE' && /^(?:080\d|1[- ]?8(?:00|77|88|66|55|44|33))\b/.test(raw)) continue;
-
     // Skip single-token common tax/form boilerplate words
     if (TAX_STOPWORDS.has(raw.toLowerCase())) continue;
-    if (sp.piiType === 'PERSON' && /\d/.test(raw)) continue;
+
+    // Per-type format & sanity gate (blocks "transferred"/"www" EMAIL, "MS" SSN, "OF"/"PKWY NE" ID, "Enclosed"/"Swift"/"Edward" ADDRESS, low-score single-word PERSON)
+    if (!passesOnnxFormatSanity(sp.piiType, raw, sp.score)) continue;
 
     // Keep ONNX NER score capped at 0.87 so deterministic checksum IDs (0.95-0.99) always win type ties
     out.push({

@@ -5,9 +5,13 @@ import {
   type NerModelTier,
   type NerTierStatus,
   runWindowedContextualNer,
-  splitTextIntoOverlappingWindows,
 } from '../detect/ner';
-import { mapOnnxTokenPredictionsToMatches, type RawOnnxTokenPrediction } from '../detect/onnx-ner';
+import {
+  isLikelyBoilerplateInstructionPage,
+  mapOnnxTokenPredictionsToMatches,
+  splitTextIntoOnnxWindows,
+  type RawOnnxTokenPrediction,
+} from '../detect/onnx-ner';
 
 /**
  * Background NER Worker (Layer 3 — Option A):
@@ -25,7 +29,9 @@ export interface NerWorkerApi {
   getStatus(): Promise<NerTierStatus>;
   warmBackgroundStandardTier(ortWasmPath?: string): Promise<NerTierStatus>;
   optInMaxTier(): Promise<NerTierStatus>;
-  inferUnits(units: Array<{ id: string; text: string }>): Promise<Array<{ unitId: string; matches: Match[] }>>;
+  inferUnits(
+    units: Array<{ id: string; text: string; page?: number }>,
+  ): Promise<Array<{ unitId: string; matches: Match[] }>>;
 }
 
 let currentTier: NerModelTier = 'lite';
@@ -146,7 +152,7 @@ export const nerWorkerImpl: NerWorkerApi = {
     return this.warmBackgroundStandardTier();
   },
 
-  async inferUnits(units: Array<{ id: string; text: string }>) {
+  async inferUnits(units: Array<{ id: string; text: string; page?: number }>) {
     const results: Array<{ unitId: string; matches: Match[] }> = [];
 
     for (const u of units) {
@@ -156,13 +162,13 @@ export const nerWorkerImpl: NerWorkerApi = {
         continue;
       }
 
-      // Skip boilerplate legal notes pages ("Notes/Legal Notes", "Codes")
-      if (/^(?:Notes\/Legal Notes|Codes)\b/.test(u.text.trim())) {
+      // Skip dense boilerplate legal/instruction pages on pages 2+ (rules + cross-page propagation still run!)
+      if (isLikelyBoilerplateInstructionPage(u.text, u.page)) {
         results.push({ unitId: u.id, matches: contextual });
         continue;
       }
 
-      const windows = splitTextIntoOverlappingWindows(u.text, 850, 140);
+      const windows = splitTextIntoOnnxWindows(u.text, 1200, 200, 140, 6);
       const onnxMatches: Match[] = [];
 
       for (const win of windows) {

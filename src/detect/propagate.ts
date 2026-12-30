@@ -16,7 +16,8 @@ const PROPAGATION_STOPWORDS = new Set([
   'total', 'amount', 'wages', 'tips', 'tax', 'income', 'federal', 'state', 'city', 'street', 'avenue',
   'single', 'married', 'joint', 'filing', 'status', 'france', 'paris', 'united', 'states', 'avis',
   'impot', 'impots', 'revenu', 'revenus', 'salaire', 'salaires', 'montant', 'brut', 'net', 'monsieur',
-  'madame', 'declarant', 'employeur', 'adresse', 'banque', 'compte', 'numero',
+  'madame', 'declarant', 'employeur', 'adresse', 'banque', 'compte', 'numero', 'statutory', 'payroll',
+  'branch', 'relationship', 'assignment', 'position',
 ]);
 
 /** Generate name & ID surface variants for document-wide propagation. */
@@ -137,7 +138,7 @@ export function buildPropagationMatches(
     for (const m of matches) {
       // Never propagate bare 5-digit ZIP/postal codes across a document — they collide with income/RFR amounts!
       if (m.type === 'ZIP') continue;
-      if (m.score >= 0.84 || (m.type === 'PERSON' && m.score >= 0.78)) {
+      if (m.score >= 0.75) {
         registerSeed(unit.text.slice(m.start, m.end), m.type, 'propagate');
       }
     }

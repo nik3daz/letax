@@ -14,9 +14,12 @@
 
   let status = $state<LocalOnlyStatus>(detectLocalOnlyStatus());
   let workerReady = $state(false);
+  const appVersion = typeof __LETAX_VERSION__ !== 'undefined' ? __LETAX_VERSION__ : '0.2.0';
   let dragOver = $state(false);
   let passwordInput = $state('');
   let fileInputEl = $state<HTMLInputElement | null>(null);
+  let localCorpusFiles = $state<Array<{ name: string; size: number }>>([]);
+  let selectedCorpusFile = $state<string>('');
 
   onMount(() => {
     const updateStatus = () => {
@@ -57,6 +60,16 @@
     // Quietly warm & cache the real in-browser ONNX PII model in the background
     void session.initAiRedactor();
     void session.refreshEditLogCount();
+    // Local-only dev/preview corpus list (returns 404 silently on GitHub Pages)
+    void fetch('./__local_corpus/list')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { files?: Array<{ name: string; size: number }> } | null) => {
+        if (data?.files && data.files.length > 0) {
+          localCorpusFiles = data.files;
+          selectedCorpusFile = data.files[0].name;
+        }
+      })
+      .catch(() => {});
 
     return () => {
       window.removeEventListener('online', updateStatus);
@@ -93,6 +106,25 @@
       if (session.activeTab !== 'intake' && session.activeTab !== 'review' && session.activeTab !== 'export') {
         session.activeTab = session.docs.length > 0 ? 'review' : 'intake';
       }
+    }
+  }
+
+  async function loadSelectedCorpusFile() {
+    if (!selectedCorpusFile || session.busy) return;
+    session.busy = true;
+    session.ingestProgress = { current: 1, total: 1, fileName: selectedCorpusFile, stage: 'Loading local example' };
+    try {
+      const resp = await fetch(`./__local_corpus/file?name=${encodeURIComponent(selectedCorpusFile)}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      session.clearSession();
+      await session.ingestFiles([{ fileName: selectedCorpusFile, bytes }]);
+      session.activeTab = 'review';
+      session.reviewSubView = 'viewer';
+    } catch (err) {
+      session.statusMessage = `Failed to load corpus file: ${err instanceof Error ? err.message : String(err)}`;
+      session.busy = false;
+      session.ingestProgress = null;
     }
   }
 
@@ -139,9 +171,15 @@
 >
   <header style="display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; justify-content: space-between; padding: 0.6rem 1rem; background: var(--bg-panel); border-bottom: 1px solid var(--border);">
     <div style="display: flex; align-items: center; gap: 0.9rem; flex-wrap: wrap;">
-      <div>
+      <div style="display: flex; align-items: baseline; gap: 0.35rem;">
         <strong style="font-size: 1.12rem; letter-spacing: -0.01em;">letax</strong>
-        <span style="font-size: 0.78rem; color: var(--text-muted); margin-left: 0.35rem;">
+        <span
+          style="font-size: 0.68rem; color: var(--text-muted); opacity: 0.72; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;"
+          title="App version"
+        >
+          v{appVersion}
+        </span>
+        <span style="font-size: 0.78rem; color: var(--text-muted);">
           {session.debugMode ? 'US & FR Tax Prep Anonymizer (Debug)' : 'Private Document Redactor'}
         </span>
       </div>
@@ -198,7 +236,11 @@
         >
           <span class="letax-spinner" style="width: 11px; height: 11px;"></span>
           {#if session.nerScanning}
-            AI scanning…
+            {#if session.nerScanProgress && session.nerScanProgress.total > 1}
+              AI scanning ({Math.min(session.nerScanProgress.completed + 1, session.nerScanProgress.total)}/{session.nerScanProgress.total})…
+            {:else}
+              AI scanning…
+            {/if}
           {:else}
             Preparing AI ({session.nerStatus.downloadProgress ?? 0}%)
           {/if}
@@ -217,6 +259,29 @@
         <button type="button" onclick={() => void session.loadSyntheticDemo(true)} disabled={session.busy}>
           Demo Packet
         </button>
+        {#if localCorpusFiles.length > 0}
+          <span style="display: inline-flex; align-items: center; gap: 0.25rem;">
+            <select
+              aria-label="Local example corpus"
+              bind:value={selectedCorpusFile}
+              disabled={session.busy}
+              style="max-width: 190px; font-size: 0.74rem; padding: 0.24rem 0.35rem;"
+            >
+              {#each localCorpusFiles as cf}
+                <option value={cf.name}>{cf.name}</option>
+              {/each}
+            </select>
+            <button
+              type="button"
+              onclick={() => void loadSelectedCorpusFile()}
+              disabled={session.busy || !selectedCorpusFile}
+              style="font-size: 0.74rem; padding: 0.24rem 0.5rem;"
+              title="Load selected PDF from local examples/2025/stress-corpus"
+            >
+              Load Example
+            </button>
+          </span>
+        {/if}
       {/if}
 
       {#if session.docs.length > 0}

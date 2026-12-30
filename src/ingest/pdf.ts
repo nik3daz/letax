@@ -78,47 +78,311 @@ function isInsidePage(rect: Rect, pageWidth: number, pageHeight: number): boolea
   return true;
 }
 
+let cachedMeasureCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null | undefined;
+
+function getTextMeasureCtx(): CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null {
+  if (cachedMeasureCtx !== undefined) return cachedMeasureCtx;
+  try {
+    if (typeof OffscreenCanvas !== 'undefined') {
+      cachedMeasureCtx = new OffscreenCanvas(16, 16).getContext('2d');
+    } else if (typeof document !== 'undefined') {
+      cachedMeasureCtx = document.createElement('canvas').getContext('2d');
+    } else {
+      cachedMeasureCtx = null;
+    }
+  } catch {
+    cachedMeasureCtx = null;
+  }
+  return cachedMeasureCtx;
+}
+
+function resolveCanvasFont(fontFamily?: string): string {
+  const fam = (fontFamily ?? '').toLowerCase();
+  if (fam.includes('mono') || fam.includes('courier')) return '16px Courier New, monospace';
+  if (fam.includes('serif') && !fam.includes('sans')) return '16px Times New Roman, Georgia, serif';
+  return '16px Helvetica, Arial, sans-serif';
+}
+
 function charWidthWeight(ch: string): number {
   if (ch === ' ' || ch === '\t') return 0.28;
-  if (/[iIl1.,:;'"!|]/.test(ch)) return 0.32;
-  if (/[tfjrk()[\]/-]/.test(ch)) return 0.44;
-  if (/[MW@#%&]/.test(ch)) return 0.90;
-  if (/[A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ]/.test(ch)) return 0.72;
-  return 0.59;
+  if (/[iIl1.,:;'"!|]/.test(ch)) return 0.30;
+  if (/[tfjrk()[\]/-]/.test(ch)) return 0.42;
+  if (/[MW@#%&]/.test(ch)) return 0.88;
+  if (/[A-ZÀÂÇÉÈÊËÎÏÔÙÛÜŸ]/.test(ch)) return 0.68;
+  if (/[0-9]/.test(ch)) return 0.56;
+  return 0.55;
 }
 
-function measureProportionalOffsets(text: string): number[] {
-  const cum = new Array<number>(text.length + 1);
-  cum[0] = 0;
-  for (let i = 0; i < text.length; i++) {
-    cum[i + 1] = cum[i] + charWidthWeight(text[i]);
+interface FontWidthCalibration {
+  digitFactor: number;
+  alphaFactor: number;
+}
+
+function measureRawSpanWidth(
+  text: string,
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null,
+  fontStr: string,
+): number {
+  if (!text) return 0;
+  if (ctx) {
+    ctx.font = fontStr;
+    const w = ctx.measureText(text).width;
+    if (w > 0) return w / 16; // normalize to em units (16px canvas font)
   }
-  return cum;
+  let sum = 0;
+  for (let i = 0; i < text.length; i++) sum += charWidthWeight(text[i]);
+  return sum;
 }
 
-function splitItemIntoWords(text: string, itemRect: Rect, source: 'native' | 'form'): RawWord[] {
+/**
+ * Calibrate per-font digit vs. alphabetic em-widths from pure-digit and pure-letter text items
+ * on the same PDF page (using only public `page.getTextContent()` data). Fixes horizontal drift on
+ * condensed sans-serif PDFs with wide tabular numerals (e.g. French RIB "IBAN : FR76 30003...").
+ */
+function calibratePageFonts(
+  items: unknown[],
+  styles: Record<string, { fontFamily?: string }> | undefined,
+  viewportScale: number,
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null,
+): Map<string, FontWidthCalibration> {
+  const acc = new Map<string, { digObs: number; digBase: number; alpObs: number; alpBase: number }>();
+
+  for (const rawItem of items) {
+    if (!isTextItem(rawItem)) continue;
+    const s = rawItem.str?.trim();
+    if (!s || s.length < 2 || !rawItem.fontName) continue;
+    const fontH = Math.abs(rawItem.height) || Math.hypot(rawItem.transform[2], rawItem.transform[3]) || 0;
+    const w = Math.abs(rawItem.width * viewportScale);
+    if (fontH < 2 || w <= 0.5) continue;
+
+    const isPureDigits = /^\d{2,}$/.test(s);
+    const isPureAlpha = /^[A-Za-zÀ-ÿ ]{4,}$/.test(s) && /[A-Za-zÀ-ÿ]{3}/.test(s);
+    if (!isPureDigits && !isPureAlpha) continue;
+
+    const fontStr = resolveCanvasFont(styles?.[rawItem.fontName]?.fontFamily);
+    const baseEm = measureRawSpanWidth(s, ctx, fontStr);
+    const obsEm = w / fontH;
+    if (baseEm <= 0 || obsEm <= 0) continue;
+
+    let entry = acc.get(rawItem.fontName);
+    if (!entry) {
+      entry = { digObs: 0, digBase: 0, alpObs: 0, alpBase: 0 };
+      acc.set(rawItem.fontName, entry);
+    }
+    if (isPureDigits) {
+      entry.digObs += obsEm;
+      entry.digBase += baseEm;
+    } else {
+      entry.alpObs += obsEm;
+      entry.alpBase += baseEm;
+    }
+  }
+
+  const out = new Map<string, FontWidthCalibration>();
+  for (const [fontName, e] of acc.entries()) {
+    if (e.digBase > 0 && e.alpBase > 0) {
+      const digitFactor = Math.max(0.5, Math.min(1.8, e.digObs / e.digBase));
+      const alphaFactor = Math.max(0.5, Math.min(1.8, e.alpObs / e.alpBase));
+      out.set(fontName, { digitFactor, alphaFactor });
+    }
+  }
+  return out;
+}
+
+function measureCalibratedWidth(
+  text: string,
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null,
+  fontStr: string,
+  cal?: FontWidthCalibration,
+): number {
+  if (!text) return 0;
+  if (!cal || Math.abs(cal.digitFactor - cal.alphaFactor) < 0.03) {
+    return measureRawSpanWidth(text, ctx, fontStr);
+  }
+  // Split into alternating digit runs and non-digit runs so condensed letters vs. wide tabular digits scale accurately
+  let total = 0;
+  const runRe = /\d+|[^\d]+/g;
+  let m: RegExpExecArray | null;
+  while ((m = runRe.exec(text)) !== null) {
+    const seg = m[0];
+    const isDig = seg.charCodeAt(0) >= 48 && seg.charCodeAt(0) <= 57;
+    total += measureRawSpanWidth(seg, ctx, fontStr) * (isDig ? cal.digitFactor : cal.alphaFactor);
+  }
+  return total;
+}
+
+function splitItemIntoWords(
+  text: string,
+  itemRect: Rect,
+  source: 'native' | 'form',
+  fontFamily?: string,
+  cal?: FontWidthCalibration,
+): RawWord[] {
   if (text.length === 0) return [];
-  const cum = measureProportionalOffsets(text);
-  const totalW = cum[text.length] || 1;
+
+  const ctx = getTextMeasureCtx();
+  const fontStr = resolveCanvasFont(fontFamily);
+  const totalW = measureCalibratedWidth(text, ctx, fontStr, cal) || 1;
+
   const words: RawWord[] = [];
   const re = /\S+/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     const word = m[0];
-    const startFrac = cum[m.index] / totalW;
-    const endFrac = cum[m.index + word.length] / totalW;
+    const startFrac = m.index === 0 ? 0 : measureCalibratedWidth(text.slice(0, m.index), ctx, fontStr, cal) / totalW;
+    const endFrac = measureCalibratedWidth(text.slice(0, m.index + word.length), ctx, fontStr, cal) / totalW;
     words.push({
       text: word,
       bbox: {
         x: itemRect.x + itemRect.w * startFrac,
         y: itemRect.y,
-        w: Math.max(1, itemRect.w * (endFrac - startFrac)),
+        w: Math.max(1, itemRect.w * Math.max(0.01, endFrac - startFrac)),
         h: itemRect.h,
       },
       source,
     });
   }
   return words;
+}
+
+interface NativeVisualSegment {
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Group native page words into horizontal visual text segments for spatial label-to-widget lookup. */
+function buildNativeVisualSegments(words: RawWord[]): NativeVisualSegment[] {
+  const nativeOnly = words.filter((w) => w.source === 'native');
+  if (nativeOnly.length === 0) return [];
+  const sorted = [...nativeOnly].sort((a, b) => a.bbox.y - b.bbox.y || a.bbox.x - b.bbox.x);
+  const lines: RawWord[][] = [];
+  for (const w of sorted) {
+    const lastLine = lines[lines.length - 1];
+    if (lastLine) {
+      const ref = lastLine[0].bbox;
+      const yTol = Math.max(3, Math.min(ref.h, w.bbox.h) * 0.45);
+      if (Math.abs(w.bbox.y - ref.y) <= yTol) {
+        lastLine.push(w);
+        continue;
+      }
+    }
+    lines.push([w]);
+  }
+
+  const segs: NativeVisualSegment[] = [];
+  for (const ln of lines) {
+    ln.sort((a, b) => a.bbox.x - b.bbox.x);
+    let cur: RawWord[] = [];
+    const flush = () => {
+      if (cur.length === 0) return;
+      const x0 = cur[0].bbox.x;
+      const y0 = Math.min(...cur.map((c) => c.bbox.y));
+      const x1 = Math.max(...cur.map((c) => c.bbox.x + c.bbox.w));
+      const y1 = Math.max(...cur.map((c) => c.bbox.y + c.bbox.h));
+      segs.push({ text: cur.map((c) => c.text).join(' '), x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+      cur = [];
+    };
+    for (const w of ln) {
+      if (cur.length > 0) {
+        const prev = cur[cur.length - 1].bbox;
+        const gap = w.bbox.x - (prev.x + prev.w);
+        if (gap > Math.max(11, Math.max(prev.h, w.bbox.h) * 1.45)) {
+          flush();
+        }
+      }
+      cur.push(w);
+    }
+    flush();
+  }
+  return segs;
+}
+
+/**
+ * Recover the printed PDF field label directly above or to the left of an AcroForm widget
+ * when official IRS/government XFA forms emit cryptic names (`topmostSubform[0].Page1[0].f1_14[0]`)
+ * and empty `alternativeText`.
+ */
+function inferSpatialLabelForWidget(
+  vpRect: Rect,
+  nativeSegs: NativeVisualSegment[],
+  fieldName: string,
+): string {
+  if (nativeSegs.length === 0) return '';
+  const isTableField = /table_|row\d/i.test(fieldName);
+  const isDependentField = /dependent/i.test(fieldName);
+
+  // 1. Check printed label directly ABOVE the box (e.g. "Your first name and middle initial", "Last name", "Apt. no.", "City...")
+  const maxAboveDy = isTableField ? 56 : 18;
+  let bestAbove: { seg: NativeVisualSegment; dist: number; text: string } | null = null;
+  for (const seg of nativeSegs) {
+    const dy = vpRect.y - (seg.y + seg.h);
+    if (dy < -3 || dy > maxAboveDy) continue;
+    const segRight = seg.x + seg.w;
+    const rectRight = vpRect.x + vpRect.w;
+    const overlap = Math.min(segRight, rectRight) - Math.max(seg.x, vpRect.x);
+    const alignedLeft = seg.x >= vpRect.x - 16 && seg.x <= vpRect.x + Math.min(48, Math.max(24, vpRect.w * 0.65));
+    if (!alignedLeft && overlap < Math.min(seg.w, vpRect.w) * 0.45) continue;
+    // Skip column-title headers ("Dependent 1") when a row label sits to the left
+    if (/^dependent\s+\d+$/i.test(seg.text.trim())) continue;
+    // Join wrapped 2-line column headers directly above (e.g. "(2) Social security" + "number", "(3) Relationship" + "to you")
+    const stackedAbove = nativeSegs
+      .filter(
+        (other) =>
+          other !== seg &&
+          seg.y - (other.y + other.h) >= -2 &&
+          seg.y - (other.y + other.h) <= 10 &&
+          Math.abs(other.x - seg.x) <= 22,
+      )
+      .sort((a, b) => a.y - b.y);
+    const combinedText = [...stackedAbove.map((s) => s.text), seg.text].join(' ');
+    const dist = Math.max(0, dy) + Math.abs(seg.x - vpRect.x) * 0.15;
+    if (!bestAbove || dist < bestAbove.dist) {
+      bestAbove = { seg, dist, text: combinedText };
+    }
+  }
+
+  // 2. Check printed label to the LEFT on the same row (e.g. "(1) First name", "b Routing number", "Designee's name", "Firm's name")
+  const rectMidY = vpRect.y + vpRect.h / 2;
+  const leftCandidates: NativeVisualSegment[] = [];
+  for (const seg of nativeSegs) {
+    const segMidY = seg.y + seg.h / 2;
+    if (Math.abs(segMidY - rectMidY) > Math.max(12, vpRect.h * 0.85)) continue;
+    const segRight = seg.x + seg.w;
+    if (segRight > vpRect.x + 8) continue;
+    leftCandidates.push(seg);
+  }
+  // Pick the rightmost left-label on that row (and join 2-line wrapped left labels at the same X like "Designee's" + "name")
+  leftCandidates.sort((a, b) => (b.x + b.w) - (a.x + a.w));
+  let leftLabel = '';
+  let leftDx = Infinity;
+  if (leftCandidates.length > 0) {
+    const primary = leftCandidates[0];
+    leftDx = vpRect.x - (primary.x + primary.w);
+    // Allow wider gap on multi-column row-labeled tables (e.g. 2025/2026 Form 1040 Dependents 1..4)
+    if (leftDx <= 95 || isTableField) {
+      const stacked = leftCandidates
+        .filter((c) => Math.abs(c.x - primary.x) <= 14 && Math.abs(c.y - primary.y) <= 16)
+        .sort((a, b) => a.y - b.y);
+      leftLabel = stacked.map((c) => c.text).join(' ');
+    }
+  }
+
+  // Prefer tightly-aligned above label (dy <= 16pt) or column-headed table header (when leftLabel isn't an explicit "(1)/(2)/(3)" row label)
+  let chosen = '';
+  const hasExplicitRowLabel = Boolean(leftLabel && /^\(\d\)/.test(leftLabel));
+  if (bestAbove && (bestAbove.dist <= 16 || (isTableField && !hasExplicitRowLabel)) && !(leftLabel && leftDx <= 24) && !(isDependentField && hasExplicitRowLabel)) {
+    chosen = bestAbove.text;
+  } else if (leftLabel) {
+    chosen = leftLabel;
+  } else if (bestAbove) {
+    chosen = bestAbove.text;
+  }
+
+  if (!chosen) return '';
+  return isDependentField && !/dependent/i.test(chosen) ? `Dependent ${chosen}` : chosen;
 }
 
 function isTextItem(item: unknown): item is TextItem {
@@ -172,6 +436,12 @@ export async function ingestPdfBytes(
       pageSizes.push({ width: viewport.width, height: viewport.height });
 
       const textContent = await page.getTextContent();
+      const fontCalibrations = calibratePageFonts(
+        textContent.items,
+        textContent.styles as Record<string, { fontFamily?: string }> | undefined,
+        viewport.scale,
+        getTextMeasureCtx(),
+      );
       const nativeWords: RawWord[] = [];
 
       for (const rawItem of textContent.items) {
@@ -203,32 +473,36 @@ export async function ingestPdfBytes(
           continue;
         }
 
-        nativeWords.push(...splitItemIntoWords(str, rect, 'native'));
+        const fontFamily = textContent.styles?.[rawItem.fontName]?.fontFamily;
+        const fontCal = rawItem.fontName ? fontCalibrations.get(rawItem.fontName) : undefined;
+        nativeWords.push(...splitItemIntoWords(str, rect, 'native', fontFamily, fontCal));
       }
 
       // Extract AcroForm Widget annotations on this page
+      const nativeSegments = buildNativeVisualSegments(nativeWords);
       const annotations = await page.getAnnotations({ intent: 'display' });
       const pageFormUnits: TextUnit[] = [];
 
       for (const annot of annotations) {
         if (annot.subtype !== 'Widget') continue;
-        if (annot.hidden || annot.noView) {
+        if (annot.hidden || annot.noView || annot.pushButton) {
           droppedHiddenCount++;
           continue;
         }
 
         const fieldName: string = String(annot.fieldName ?? '').trim();
-        const label: string = String(annot.alternativeText || annot.fieldName || '').trim();
+        const rawAlt: string = String(annot.alternativeText ?? '').trim();
         let rawVal = annot.fieldValue;
         if ((rawVal === undefined || rawVal === null || rawVal === '') && fieldName && fieldObjValues.has(fieldName)) {
           rawVal = fieldObjValues.get(fieldName);
         }
-        if (annot.checkBox || annot.radioButton) {
-          if (!rawVal || rawVal === 'Off') continue;
+        if (annot.checkBox || annot.radioButton || annot.fieldType === 'Btn') {
+          if (!rawVal || rawVal === 'Off' || (Array.isArray(rawVal) && rawVal.every((v) => v === 'Off'))) continue;
           rawVal = typeof annot.exportValue === 'string' && annot.exportValue ? annot.exportValue : 'Checked';
         }
         const value = Array.isArray(rawVal) ? rawVal.join(', ').trim() : String(rawVal ?? '').trim();
-        if (!value) continue;
+        // Skip PDF standard unchecked appearance state ("Off") emitted by interactive hover/button widgets
+        if (!value || value === 'Off') continue;
 
         const vpRect = annot.rect
           ? normalizeViewportRect(viewport.convertToViewportRectangle(annot.rect))
@@ -238,6 +512,12 @@ export async function ingestPdfBytes(
           droppedHiddenCount++;
           continue;
         }
+
+        // Official IRS XFA PDFs leave alternativeText blank and use cryptic names like "topmostSubform[0].Page1[0].f1_14[0]".
+        // Recover the printed label directly above or to the left of the widget box!
+        const isCrypticFieldName = !fieldName || /(?:^|\.)f\d+_\d+|topmostsubform|textfield\d*/i.test(fieldName);
+        const spatialLabel = !rawAlt && isCrypticFieldName ? inferSpatialLabelForWidget(vpRect, nativeSegments, fieldName) : '';
+        const label: string = rawAlt || spatialLabel || fieldName;
 
         formFields.push({
           page: pageIndex,
@@ -252,7 +532,17 @@ export async function ingestPdfBytes(
           (nw) => nw.text === value && Math.abs(nw.bbox.x - vpRect.x) < 12 && Math.abs(nw.bbox.y - vpRect.y) < 12,
         );
         if (!alreadyInNative) {
-          nativeWords.push(...splitItemIntoWords(value, vpRect, 'form'));
+          // Estimate actual rendered text width inside the form box so short text ("420 Beacon St") inside a wide
+          // empty box (w=381pt) doesn't visually bleed across into the next column ("Apt. no.", "Phone no.", "Firm's EIN")
+          const estFontH = Math.min(11, Math.max(7, vpRect.h * 0.78));
+          const estTextW = measureRawSpanWidth(value, getTextMeasureCtx(), '16px Helvetica, Arial, sans-serif') * estFontH;
+          const tightRect: Rect = {
+            x: vpRect.x,
+            y: vpRect.y,
+            w: Math.max(8, Math.min(vpRect.w, estTextW + 4)),
+            h: vpRect.h,
+          };
+          nativeWords.push(...splitItemIntoWords(value, tightRect, 'form'));
         }
 
         pageFormUnits.push(

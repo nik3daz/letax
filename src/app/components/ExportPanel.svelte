@@ -25,17 +25,31 @@
   const gate = $derived(session.verificationReport);
   const xlsxAnon = $derived(session.leadSheetAnon);
 
-  const xlsxGatePassed = $derived(!xlsxAnon || xlsxAnon.verification.passed);
-  const allGatesPassed = $derived(gate.passed && xlsxGatePassed);
+  const advisoryWarnings = $derived.by<Array<{ label: string; text: string }>>(() => {
+    const items: Array<{ label: string; text: string }> = [];
+    const seen = new Set<string>();
+    for (const v of gate.leakedValues) {
+      const key = `leak:${v.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({ label: 'Still visible', text: v });
+    }
+    for (const r of gate.residualDetections) {
+      const key = `${r.type}:${r.text.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({ label: r.type, text: r.text });
+    }
+    return items;
+  });
 
   const displayedOutput = $derived(
     format === 'markdown' ? bundle.markdown : format === 'json' ? bundle.json : bundle.plainText,
   );
 
-  // Simple Mode: ready as soon as safety check passes; Debug Mode keeps explicit review checkbox
+  // Safety check is advisory only — always allow downloading/copying whenever files are loaded
   const canExport = $derived(
     (session.sourceDocs.length > 0 || Boolean(xlsxAnon)) &&
-      allGatesPassed &&
       (!session.debugMode || previewReviewed),
   );
 
@@ -141,20 +155,20 @@
         });
         pdfGateStatus = report;
 
-        if (report.passed) {
-          const base = targetDoc.ingested.meta.fileName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
-          const safeOutName = `${base || `document_${i + 1}`}_redacted.pdf`;
-          await recordAudit(safeOutName, res.pdfBytes);
-          triggerDownload(safeOutName, new Blob([res.pdfBytes as BlobPart], { type: 'application/pdf' }));
-        } else {
-          pdfDownloadMessage = 'Safety check paused PDF download — review hidden items first.';
-          return;
-        }
+        // Always allow downloading the redacted PDF; surface any safety-check findings as advisory warnings
+        const base = targetDoc.ingested.meta.fileName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_');
+        const safeOutName = `${base || `document_${i + 1}`}_redacted.pdf`;
+        await recordAudit(safeOutName, res.pdfBytes);
+        triggerDownload(safeOutName, new Blob([res.pdfBytes as BlobPart], { type: 'application/pdf' }));
       }
       session.logExportAction('export_pdf', targets.length);
       pdfDownloadMessage =
-        targets.length > 1 ? `✓ Downloaded ${targets.length} redacted PDFs!` : '✓ Redacted PDF downloaded!';
-      setTimeout(() => (pdfDownloadMessage = ''), 3500);
+        pdfGateStatus && !pdfGateStatus.passed
+          ? `Downloaded ${targets.length > 1 ? `${targets.length} redacted PDFs` : 'redacted PDF'} (check warnings above).`
+          : targets.length > 1
+            ? `✓ Downloaded ${targets.length} redacted PDFs!`
+            : '✓ Redacted PDF downloaded!';
+      setTimeout(() => (pdfDownloadMessage = ''), 4500);
     } finally {
       redactingPdf = false;
     }
@@ -171,7 +185,7 @@
           <button type="button" class="primary" onclick={() => (session.activeTab = 'intake')}>Go to 1. Add Files</button>
         </div>
       {:else}
-        <div style="padding: 0.75rem 1rem; border-radius: 10px; border: 1px solid {gate.passed ? 'var(--ok)' : 'var(--danger)'}; background: {gate.passed ? 'rgba(34,197,94,0.12)' : 'rgba(239,68,68,0.14)'}; display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+        <div style="padding: 0.75rem 1rem; border-radius: 10px; border: 1px solid {gate.passed ? 'var(--ok)' : 'var(--warn)'}; background: {gate.passed ? 'rgba(34,197,94,0.12)' : 'rgba(245,158,11,0.12)'}; display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; flex-wrap: wrap;">
           {#if gate.passed}
             <div>
               <strong style="color: var(--ok); font-size: 0.95rem;">✓ Ready to share</strong>
@@ -180,17 +194,25 @@
               </span>
             </div>
           {:else}
-            <div>
-              <strong style="color: var(--danger); font-size: 0.95rem;">Safety check spotted an unhidden item</strong>
-              <div style="font-size: 0.82rem; color: var(--text); margin-top: 0.2rem;">
-                {#if gate.leakedValues.length > 0}
-                  Still visible: {gate.leakedValues.join(', ')}
-                {:else if gate.residualDetections.length > 0}
-                  Still visible: {gate.residualDetections.map((r) => r.text).join(', ')}
-                {/if}
+            <div style="flex: 1; min-width: 240px;">
+              <strong style="color: var(--warn); font-size: 0.95rem;">
+                Heads up — safety check spotted {advisoryWarnings.length} possible unhidden item{advisoryWarnings.length === 1 ? '' : 's'}
+              </strong>
+              <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.15rem;">
+                You can still download or copy below anyway, or go back to review.
               </div>
+              {#if advisoryWarnings.length > 0}
+                <ul style="margin: 0.45rem 0 0; padding-left: 1.15rem; font-size: 0.82rem; color: var(--text); display: flex; flex-direction: column; gap: 0.2rem; max-height: 120px; overflow-y: auto;">
+                  {#each advisoryWarnings as item}
+                    <li>
+                      <span style="font-size: 0.72rem; font-weight: 700; color: var(--warn); margin-right: 0.35rem;">{item.label}</span>
+                      <code>{item.text}</code>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
             </div>
-            <button type="button" class="primary" onclick={() => (session.activeTab = 'review')}>
+            <button type="button" onclick={() => (session.activeTab = 'review')}>
               ← Back to Review
             </button>
           {/if}
@@ -281,14 +303,14 @@
     <aside style="padding: 0.9rem; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; gap: 0.7rem; overflow-y: auto;">
       <h2 style="margin: 0; font-size: 1rem;">Step 3 — Export LLM Bundle &amp; Gates</h2>
 
-      <div style="padding: 0.6rem 0.75rem; border-radius: 6px; border: 1px solid {gate.passed ? 'var(--ok)' : 'var(--danger)'}; background: {gate.passed ? 'rgba(34,197,94,0.12)' : 'rgba(239,68,68,0.15)'}; font-size: 0.8rem;">
+      <div style="padding: 0.6rem 0.75rem; border-radius: 6px; border: 1px solid {gate.passed ? 'var(--ok)' : 'var(--warn)'}; background: {gate.passed ? 'rgba(34,197,94,0.12)' : 'rgba(245,158,11,0.14)'}; font-size: 0.8rem;">
         {#if gate.passed}
           <strong style="color: var(--ok);">Verification Gate PASSED</strong>
           <div style="color: var(--text-muted); margin-top: 0.15rem;">
             Text Gate: 0 leaks · {bundle.totalReplacements} span(s) replaced across {session.sourceDocs.length} doc(s).
           </div>
         {:else}
-          <strong style="color: var(--danger);">Verification Gate BLOCKED</strong>
+          <strong style="color: var(--warn);">Verification Gate WARNING (advisory)</strong>
           {#if gate.leakedValues.length > 0}
             <div style="margin-top: 0.2rem;">Leaked strings: {gate.leakedValues.join(', ')}</div>
           {/if}
@@ -297,13 +319,16 @@
               Unredacted hits: {gate.residualDetections.map((r) => `${r.type}(${r.text})`).join(', ')}
             </div>
           {/if}
+          <div style="color: var(--text-muted); margin-top: 0.2rem; font-size: 0.74rem;">
+            Export and copy remain enabled below.
+          </div>
         {/if}
       </div>
 
       {#if xlsxAnon}
-        <div style="padding: 0.55rem 0.75rem; border-radius: 6px; border: 1px solid {xlsxAnon.verification.passed ? 'var(--ok)' : 'var(--danger)'}; background: {xlsxAnon.verification.passed ? 'rgba(34,197,94,0.10)' : 'rgba(239,68,68,0.15)'}; font-size: 0.79rem;">
-          <strong style="color: {xlsxAnon.verification.passed ? 'var(--ok)' : 'var(--danger)'};">
-            XLSX Verification Gate {xlsxAnon.verification.passed ? 'PASSED' : 'BLOCKED'}
+        <div style="padding: 0.55rem 0.75rem; border-radius: 6px; border: 1px solid {xlsxAnon.verification.passed ? 'var(--ok)' : 'var(--warn)'}; background: {xlsxAnon.verification.passed ? 'rgba(34,197,94,0.10)' : 'rgba(245,158,11,0.14)'}; font-size: 0.79rem;">
+          <strong style="color: {xlsxAnon.verification.passed ? 'var(--ok)' : 'var(--warn)'};">
+            XLSX Verification Gate {xlsxAnon.verification.passed ? 'PASSED' : 'WARNING'}
           </strong>
           <div style="color: var(--text-muted); margin-top: 0.15rem;">
             <code>leadsheet_anon.xlsx</code> · {xlsxAnon.detections.filter((d) => d.status !== 'rejected').length} cell span(s) scrubbed · docProps blanked
@@ -381,8 +406,8 @@
             {redactingPdf ? 'Burning & Verifying…' : 'Export Redacted PDF (4-Stage Gate)'}
           </button>
           {#if pdfGateStatus}
-            <span style="color: {pdfGateStatus.passed ? 'var(--ok)' : 'var(--danger)'}; font-size: 0.74rem; font-weight: 600;">
-              {pdfGateStatus.passed ? 'PDF Gate OK' : 'PDF Blocked'}
+            <span style="color: {pdfGateStatus.passed ? 'var(--ok)' : 'var(--warn)'}; font-size: 0.74rem; font-weight: 600;">
+              {pdfGateStatus.passed ? 'PDF Gate OK' : 'PDF Warnings (downloaded)'}
             </span>
           {/if}
         </div>
