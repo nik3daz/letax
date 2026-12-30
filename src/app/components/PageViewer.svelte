@@ -9,6 +9,7 @@
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let imageUrl = $state<string | null>(null);
   let drawMode = $state<boolean>(false);
+  let peekRedactions = $state<boolean>(false);
   let manualType = $state<PiiType>('ID_OTHER');
   let dragStart = $state<{ x: number; y: number } | null>(null);
   let dragCurrent = $state<{ x: number; y: number } | null>(null);
@@ -77,8 +78,10 @@
     const boxes: OverlayBox[] = [];
     for (const det of session.detections) {
       if (det.docId !== doc.ingested.meta.id) continue;
-      // In simple mode, hide rejected boxes cleanly so the page looks like the finished redacted PDF
-      if (!session.debugMode && det.status === 'rejected') continue;
+      // In simple mode, hide rejected boxes unless currently focused from a safety-check jump
+      const isFocusedRejected =
+        det.id === session.selectedDetectionId || det.id === session.highlightedIssue?.detectionId;
+      if (!session.debugMode && det.status === 'rejected' && !isFocusedRejected) continue;
       const unit = docUnits.get(det.unitId);
       if (!unit || unit.page !== pageIndex) continue;
       const color = colorForPiiType(det.type);
@@ -95,6 +98,29 @@
       }
     }
     return boxes;
+  });
+
+  const activeIssueHighlight = $derived(
+    session.highlightedIssue &&
+      activeDoc &&
+      session.highlightedIssue.docId === activeDoc.ingested.meta.id &&
+      session.highlightedIssue.pageIndex === pageIndex
+      ? session.highlightedIssue
+      : null,
+  );
+
+  // Scroll smoothly to jumped safety-check issue once rendered
+  $effect(() => {
+    const seq = session.highlightedIssue?.seq;
+    const targetDetId = session.highlightedIssue?.detectionId;
+    if (!seq) return;
+    const timer = setTimeout(() => {
+      const target =
+        document.querySelector('[data-issue-highlight="true"]') ??
+        (targetDetId ? document.querySelector(`[data-redaction-box="${CSS.escape(targetDetId)}"]`) : null);
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+    }, 60);
+    return () => clearTimeout(timer);
   });
 
   $effect(() => {
@@ -134,8 +160,9 @@
   function handleMouseDown(e: MouseEvent) {
     if (activeBoxDrag) return;
     if (!drawMode) {
-      // Clicking bare page canvas deselects current box
+      // Clicking bare page canvas deselects current box and clears jump highlight
       session.selectedDetectionId = null;
+      session.highlightedIssue = null;
       return;
     }
     const container = e.currentTarget as HTMLElement;
@@ -327,10 +354,21 @@
           <button
             type="button"
             class="primary"
-            onclick={() => session.updateStatus(selectedDet.id, 'accepted', 'one')}
+            onclick={() => session.rehideDetectionAndCoLocatedTwins(selectedDet.id)}
             style="padding: 0.2rem 0.55rem; font-size: 0.76rem;"
           >
             Re-hide Box
+          </button>
+          <button
+            type="button"
+            onclick={() => {
+              session.updateStatus(selectedDet.id, 'accepted', 'value');
+              session.highlightedIssue = null;
+            }}
+            style="padding: 0.2rem 0.5rem; font-size: 0.75rem;"
+            title="Re-hide every occurrence of this value across all pages"
+          >
+            Re-hide All Matches
           </button>
         {:else}
           <button
@@ -354,9 +392,37 @@
         {/if}
       </div>
     </div>
+  {:else if activeIssueHighlight && !selectedDet && !isXlsx}
+    <div style="padding: 0.45rem 0.85rem; background: rgba(245, 158, 11, 0.14); border-bottom: 1px solid var(--warn); font-size: 0.8rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem;">
+      <span>
+        <strong style="color: var(--warn);">Unhidden item:</strong>
+        <code style="margin-left: 0.3rem;">{activeIssueHighlight.text}</code>
+      </span>
+      <div style="display: inline-flex; gap: 0.35rem;">
+        <button
+          type="button"
+          class="primary"
+          onclick={() => {
+            session.searchAndRedactAll(activeIssueHighlight.text, activeIssueHighlight.type ?? 'ID_OTHER');
+            session.highlightedIssue = null;
+          }}
+          style="padding: 0.18rem 0.55rem; font-size: 0.75rem;"
+        >
+          Hide All Matches
+        </button>
+        <button
+          type="button"
+          onclick={() => (session.highlightedIssue = null)}
+          style="padding: 0.18rem 0.45rem; font-size: 0.75rem;"
+        >
+          Dismiss
+        </button>
+      </div>
+    </div>
   {/if}
 
-  <div style="flex: 1; overflow: auto; padding: 1.15rem; display: flex; justify-content: center; align-items: flex-start;">
+  <div style="position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column;">
+    <div style="flex: 1; overflow: auto; padding: 1.15rem 1.15rem 3.5rem 1.15rem; display: flex; justify-content: center; align-items: flex-start;">
     {#if activeDoc && isXlsx}
       <div style="width: 100%; max-width: 980px;" class="md-rendered">
         <h3 style="margin-top: 0;">Spreadsheet Detections — <code>{activeDoc.ingested.meta.fileName}</code></h3>
@@ -460,9 +526,9 @@
               e.stopPropagation();
               session.selectedDetectionId = ov.det.id;
             }}
-            style="position: absolute; left: {Math.max(0, (ov.rect.x - 2) * scale)}px; top: {Math.max(0, (ov.rect.y - 1) * scale)}px; width: {boxW}px; height: {boxH}px; background: {isRejected ? 'rgba(100,116,139,0.12)' : '#0f172a'}; border: {isSelected ? '2px solid var(--accent)' : isRejected ? '1.5px dashed ' + ov.color : '1px solid rgba(148,163,184,0.45)'}; border-radius: 2px; display: flex; align-items: center; padding: 0 3px; overflow: hidden; cursor: {drawMode ? 'crosshair' : ov.isManual ? 'move' : 'pointer'}; box-sizing: border-box; box-shadow: {isSelected ? '0 0 0 2px rgba(56,189,248,0.35)' : 'none'};"
+            style="position: absolute; left: {Math.max(0, (ov.rect.x - 2) * scale)}px; top: {Math.max(0, (ov.rect.y - 1) * scale)}px; width: {boxW}px; height: {boxH}px; background: {isRejected ? (peekRedactions ? 'transparent' : 'rgba(100,116,139,0.12)') : peekRedactions ? 'transparent' : '#0f172a'}; border: {isSelected ? '2px solid var(--accent)' : isRejected ? '1.5px dashed ' + ov.color : peekRedactions ? '1.5px solid ' + ov.color : '1px solid rgba(148,163,184,0.45)'}; border-radius: 2px; display: flex; align-items: center; padding: 0 3px; overflow: hidden; cursor: {drawMode ? 'crosshair' : ov.isManual ? 'move' : 'pointer'}; box-sizing: border-box; box-shadow: {isSelected ? '0 0 0 2px rgba(56,189,248,0.35)' : 'none'};"
           >
-            {#if !isRejected && boxW >= 24 && boxH >= 8}
+            {#if !isRejected && !peekRedactions && boxW >= 24 && boxH >= 8}
               <span style="color: #f8fafc; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; font-size: {fontSize}px; line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;">
                 {ov.label}
               </span>
@@ -477,6 +543,14 @@
             {/if}
           </div>
         {/each}
+
+        {#if activeIssueHighlight?.rect}
+          {@const hr = activeIssueHighlight.rect}
+          <div
+            data-issue-highlight="true"
+            style="position: absolute; left: {Math.max(0, (hr.x - 4) * scale)}px; top: {Math.max(0, (hr.y - 3) * scale)}px; width: {Math.max(14, (hr.w + 8) * scale)}px; height: {Math.max(12, (hr.h + 6) * scale)}px; border: 2.5px solid var(--warn); background: rgba(245, 158, 11, 0.16); border-radius: 3px; box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.32); pointer-events: none; z-index: 15;"
+          ></div>
+        {/if}
 
         {#if dragStart && dragCurrent}
           <div
@@ -494,6 +568,44 @@
           Go to 1. Add Files
         </button>
       </div>
+    {/if}
+    </div>
+
+    {#if activeDoc && !isXlsx}
+      <label
+        data-peek-redactions-toggle="true"
+        title="Hide redaction fills (keep outlines) to inspect text underneath"
+        style="position: absolute; right: 1rem; bottom: 1rem; z-index: 20; display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.36rem 0.65rem; border-radius: 999px; background: {peekRedactions ? 'rgba(2, 132, 199, 0.92)' : 'rgba(15, 23, 42, 0.88)'}; color: {peekRedactions ? '#f8fafc' : '#e2e8f0'}; border: 1px solid {peekRedactions ? 'var(--accent)' : 'rgba(148, 163, 184, 0.45)'}; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); backdrop-filter: blur(6px); cursor: pointer; font-size: 0.76rem; font-weight: 500; user-select: none;"
+      >
+        <input
+          type="checkbox"
+          bind:checked={peekRedactions}
+          aria-label="Hide redaction fills to inspect text underneath"
+          style="margin: 0; cursor: pointer; accent-color: var(--accent);"
+        />
+        <svg
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+          style="flex-shrink: 0;"
+        >
+          {#if peekRedactions}
+            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+            <circle cx="12" cy="12" r="3" />
+          {:else}
+            <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+            <circle cx="12" cy="12" r="3" />
+            <line x1="3" y1="3" x2="21" y2="21" />
+          {/if}
+        </svg>
+        <span>{peekRedactions ? 'Peeking' : 'Peek'}</span>
+      </label>
     {/if}
   </div>
 </section>

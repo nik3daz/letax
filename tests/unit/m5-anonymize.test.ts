@@ -114,6 +114,38 @@ describe('M5 — Generalizers, Anonymized Markdown/JSON Export, Verification Gat
     expect(gate.residualDetections.some((r) => r.type === 'SSN' && r.text === '123-45-6789')).toBe(true);
   });
 
+  it('flags un-redacted PERSON names and unhidden AcroForm name fields in the safety check', () => {
+    const mdWithUnhiddenNames = [
+      '| Box / Code | Field Description | Value |',
+      '| --- | --- | --- |',
+      '| AcroForm | Your first name and middle initial | Nikhil S |',
+      '| AcroForm | Last name | Kowalski |',
+      '| AcroForm | Home address | [[ADDRESS_1]] |',
+      '',
+      'Dependent: Zara Kowalski',
+    ].join('\n');
+
+    const rejectedPersonDet = {
+      id: 'det_rej_1',
+      unitId: 'u_page_0',
+      docId: 'doc_1',
+      start: 11,
+      end: 24,
+      text: 'Zara Kowalski',
+      type: 'PERSON' as const,
+      score: 0.9,
+      detector: 'context:form-box',
+      detectors: ['context:form-box'],
+      status: 'rejected' as const,
+    };
+
+    const gate = verifyAnonymizedText(mdWithUnhiddenNames, [rejectedPersonDet]);
+    expect(gate.passed).toBe(false);
+    expect(gate.residualDetections.some((r) => r.type === 'PERSON' && r.text === 'Nikhil S')).toBe(true);
+    expect(gate.residualDetections.some((r) => r.type === 'PERSON' && r.text === 'Kowalski')).toBe(true);
+    expect(gate.residualDetections.some((r) => r.type === 'PERSON' && r.text === 'Zara Kowalski')).toBe(true);
+  });
+
   it('re-identifies LLM responses locally with fuzzy tag matching and flags unknown invented tags', () => {
     const tagMap = new Map<string, string>([
       ['[[TAXPAYER]]', 'Sophia Laurent'],

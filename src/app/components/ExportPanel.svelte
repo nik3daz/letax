@@ -1,10 +1,11 @@
 <script lang="ts">
   import { buildRedactedPdf } from '../../anonymize/redacted-pdf';
   import { buildLlmBundle } from '../../bundle/builder';
+  import type { PiiType } from '../../core/types';
   import { sha256Hex } from '../../core/util';
   import { verifyRedactedPdf, type PdfVerificationReport } from '../../verify/pdf-gate';
   import { renderRawMarkdownHighlightedHtml } from '../markdown';
-  import { session } from '../state.svelte';
+  import { session, type WarningIssueLocation } from '../state.svelte';
   import MarkdownPreview from './MarkdownPreview.svelte';
 
   type OutputFormat = 'markdown' | 'json' | 'plain';
@@ -25,20 +26,52 @@
   const gate = $derived(session.verificationReport);
   const xlsxAnon = $derived(session.leadSheetAnon);
 
-  const advisoryWarnings = $derived.by<Array<{ label: string; text: string }>>(() => {
-    const items: Array<{ label: string; text: string }> = [];
+  interface AdvisoryWarningItem {
+    label: string;
+    type?: PiiType;
+    text: string;
+    location: WarningIssueLocation | null;
+  }
+
+  function friendlyWarningLabel(type: PiiType): string {
+    switch (type) {
+      case 'PERSON':
+        return 'Name';
+      case 'ORG':
+        return 'Company';
+      case 'ADDRESS':
+      case 'ZIP':
+        return 'Address';
+      case 'EMAIL':
+        return 'Email';
+      case 'PHONE':
+        return 'Phone';
+      case 'DOB':
+        return 'Birth Date';
+      default:
+        return type;
+    }
+  }
+
+  const advisoryWarnings = $derived.by<AdvisoryWarningItem[]>(() => {
+    const items: AdvisoryWarningItem[] = [];
     const seen = new Set<string>();
     for (const v of gate.leakedValues) {
       const key = `leak:${v.toLowerCase()}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      items.push({ label: 'Still visible', text: v });
+      items.push({ label: 'Still visible', text: v, location: session.locateIssueInDocs(v) });
     }
     for (const r of gate.residualDetections) {
       const key = `${r.type}:${r.text.toLowerCase()}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      items.push({ label: r.type, text: r.text });
+      items.push({
+        label: session.debugMode ? r.type : friendlyWarningLabel(r.type),
+        type: r.type,
+        text: r.text,
+        location: session.locateIssueInDocs(r.text, r.type),
+      });
     }
     return items;
   });
@@ -199,17 +232,32 @@
                 Heads up — safety check spotted {advisoryWarnings.length} possible unhidden item{advisoryWarnings.length === 1 ? '' : 's'}
               </strong>
               <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.15rem;">
-                You can still download or copy below anyway, or go back to review.
+                Click any item below to jump straight to it on the page, or download/copy anyway.
               </div>
               {#if advisoryWarnings.length > 0}
-                <ul style="margin: 0.45rem 0 0; padding-left: 1.15rem; font-size: 0.82rem; color: var(--text); display: flex; flex-direction: column; gap: 0.2rem; max-height: 120px; overflow-y: auto;">
+                <div style="margin-top: 0.45rem; display: flex; flex-direction: column; gap: 0.28rem; max-height: 150px; overflow-y: auto; padding-right: 0.2rem;">
                   {#each advisoryWarnings as item}
-                    <li>
-                      <span style="font-size: 0.72rem; font-weight: 700; color: var(--warn); margin-right: 0.35rem;">{item.label}</span>
-                      <code>{item.text}</code>
-                    </li>
+                    <button
+                      type="button"
+                      data-warning-item="true"
+                      onclick={() => session.jumpToWarningIssue(item.text, item.type)}
+                      title="Jump to this item on the document page"
+                      style="display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; text-align: left; padding: 0.3rem 0.55rem; border-radius: 6px; background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(245, 158, 11, 0.35); color: var(--text); font-size: 0.81rem; cursor: pointer;"
+                    >
+                      <span style="display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0;">
+                        <span style="font-size: 0.72rem; font-weight: 700; color: var(--warn); white-space: nowrap;">{item.label}</span>
+                        <code style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{item.text}</code>
+                      </span>
+                      <span style="font-size: 0.73rem; color: var(--accent); white-space: nowrap;">
+                        {#if item.location}
+                          {session.sourceDocs.length > 1 ? `${item.location.docName} · ` : ''}Page {item.location.pageIndex + 1} →
+                        {:else}
+                          Inspect →
+                        {/if}
+                      </span>
+                    </button>
                   {/each}
-                </ul>
+                </div>
               {/if}
             </div>
             <button type="button" onclick={() => (session.activeTab = 'review')}>
@@ -311,16 +359,27 @@
           </div>
         {:else}
           <strong style="color: var(--warn);">Verification Gate WARNING (advisory)</strong>
-          {#if gate.leakedValues.length > 0}
-            <div style="margin-top: 0.2rem;">Leaked strings: {gate.leakedValues.join(', ')}</div>
-          {/if}
-          {#if gate.residualDetections.length > 0}
-            <div style="margin-top: 0.2rem;">
-              Unredacted hits: {gate.residualDetections.map((r) => `${r.type}(${r.text})`).join(', ')}
+          {#if advisoryWarnings.length > 0}
+            <div style="margin-top: 0.35rem; display: flex; flex-direction: column; gap: 0.24rem; max-height: 140px; overflow-y: auto;">
+              {#each advisoryWarnings as item}
+                <button
+                  type="button"
+                  data-warning-item="true"
+                  onclick={() => session.jumpToWarningIssue(item.text, item.type)}
+                  style="display: flex; align-items: center; justify-content: space-between; gap: 0.45rem; text-align: left; padding: 0.22rem 0.45rem; border-radius: 5px; background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(245, 158, 11, 0.35); color: var(--text); font-size: 0.75rem; cursor: pointer;"
+                >
+                  <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                    <strong style="color: var(--warn);">{item.label}</strong> <code>{item.text}</code>
+                  </span>
+                  <span style="color: var(--accent); white-space: nowrap;">
+                    {item.location ? `p.${item.location.pageIndex + 1} →` : 'Go →'}
+                  </span>
+                </button>
+              {/each}
             </div>
           {/if}
-          <div style="color: var(--text-muted); margin-top: 0.2rem; font-size: 0.74rem;">
-            Export and copy remain enabled below.
+          <div style="color: var(--text-muted); margin-top: 0.25rem; font-size: 0.74rem;">
+            Click any item to jump to it on the page. Export and copy remain enabled below.
           </div>
         {/if}
       </div>

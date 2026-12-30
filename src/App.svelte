@@ -18,8 +18,29 @@
   let dragOver = $state(false);
   let passwordInput = $state('');
   let fileInputEl = $state<HTMLInputElement | null>(null);
-  let localCorpusFiles = $state<Array<{ name: string; size: number }>>([]);
+  type CorpusCategory = 'real' | 'synthetic' | 'blank';
+  interface LocalCorpusFile {
+    name: string;
+    size: number;
+    category?: CorpusCategory;
+  }
+
+  let localCorpusFiles = $state<LocalCorpusFile[]>([]);
   let selectedCorpusFile = $state<string>('');
+
+  const corpusGroups = $derived.by(() => {
+    const order: Array<{ key: CorpusCategory; label: string }> = [
+      { key: 'real', label: 'Real' },
+      { key: 'synthetic', label: 'Synthetic' },
+      { key: 'blank', label: 'Blank Forms' },
+    ];
+    return order
+      .map((g) => ({
+        ...g,
+        files: localCorpusFiles.filter((f) => (f.category ?? 'real') === g.key),
+      }))
+      .filter((g) => g.files.length > 0);
+  });
 
   onMount(() => {
     const updateStatus = () => {
@@ -63,10 +84,11 @@
     // Local-only dev/preview corpus list (returns 404 silently on GitHub Pages)
     void fetch('./__local_corpus/list')
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { files?: Array<{ name: string; size: number }> } | null) => {
+      .then((data: { files?: LocalCorpusFile[] } | null) => {
         if (data?.files && data.files.length > 0) {
           localCorpusFiles = data.files;
-          selectedCorpusFile = data.files[0].name;
+          const firstReal = data.files.find((f) => (f.category ?? 'real') === 'real');
+          selectedCorpusFile = (firstReal ?? data.files[0]).name;
         }
       })
       .catch(() => {});
@@ -265,10 +287,14 @@
               aria-label="Local example corpus"
               bind:value={selectedCorpusFile}
               disabled={session.busy}
-              style="max-width: 190px; font-size: 0.74rem; padding: 0.24rem 0.35rem;"
+              style="max-width: 220px; font-size: 0.74rem; padding: 0.24rem 0.35rem;"
             >
-              {#each localCorpusFiles as cf}
-                <option value={cf.name}>{cf.name}</option>
+              {#each corpusGroups as group}
+                <optgroup label={group.label}>
+                  {#each group.files as cf}
+                    <option value={cf.name}>{cf.name}</option>
+                  {/each}
+                </optgroup>
               {/each}
             </select>
             <button

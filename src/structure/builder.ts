@@ -22,8 +22,9 @@ export function classifyTaxDocument(ingested: IngestedDocument): string {
     .map((u) => u.text)
     .join('\n');
 
-  if (/\bForm\s+W-2\b|\bWage\s+and\s+Tax\s+Statement\b/i.test(sample)) return 'US Form W-2';
+  // Check Form 1040 before Form W-2 because Form 1040 Line 1a cites "Form(s) W-2"
   if (/\bForm\s+1040\b|\bU\.?S\.?\s+Individual\s+Income\s+Tax\s+Return\b/i.test(sample)) return 'US Form 1040';
+  if (/\bForm\s+W-2\b|\bWage\s+and\s+Tax\s+Statement\b/i.test(sample)) return 'US Form W-2';
   const m1099 = /\bForm\s+(1099(?:-(?:INT|DIV|NEC|MISC|B|R))?)\b/i.exec(sample);
   if (m1099) return `US Form ${m1099[1].toUpperCase()}`;
   if (/\bForm\s+1098\b|\bMortgage\s+Interest\s+Statement\b/i.test(sample)) return 'US Form 1098';

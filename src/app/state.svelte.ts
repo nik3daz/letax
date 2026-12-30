@@ -7,7 +7,7 @@ import {
 import { buildAnonymizedExport, type AnonymizedExportBundle } from '../anonymize/exporter';
 import type { Detection, DetectionStatus, Match, PiiType, Rect, Role, TextUnit } from '../core/types';
 import { rectsForSpan } from '../core/units';
-import { uid } from '../core/util';
+import { escapeRegExp, uid } from '../core/util';
 import { runDetectionEnsemble } from '../detect/ensemble';
 import type { NerTierStatus } from '../detect/ner';
 import type { SeedPiiEntry } from '../detect/propagate';
@@ -58,6 +58,24 @@ export interface LoadedSessionDoc {
 
 export type ActiveTab = 'intake' | 'review' | 'export' | 'restore' | 'reidentify' | 'vault';
 
+export interface WarningIssueLocation {
+  docId: string;
+  docName: string;
+  pageIndex: number;
+  detectionId?: string;
+  rect?: Rect;
+}
+
+export interface HighlightedIssueState {
+  docId: string;
+  pageIndex: number;
+  rect?: Rect;
+  detectionId?: string;
+  text: string;
+  type?: PiiType;
+  seq: number;
+}
+
 class LetaxSessionState {
   activeTab = $state<ActiveTab>('intake');
   debugMode = $state<boolean>(false);
@@ -105,6 +123,7 @@ class LetaxSessionState {
   detections = $state<ManualBoxDetection[]>([]);
   entities = $state<SessionEntity[]>([]);
   selectedDetectionId = $state<string | null>(null);
+  highlightedIssue = $state<HighlightedIssueState | null>(null);
 
   // Lead Sheet & Prior-Year SALY state integrated into the unified session
   leadSheetAnon = $state<AnonymizedLeadSheetResult | null>(null);
@@ -888,6 +907,127 @@ class LetaxSessionState {
     }
   }
 
+  locateIssueInDocs(text: string, type?: PiiType): WarningIssueLocation | null {
+    const clean = text.trim();
+    if (!clean) return null;
+    const lower = clean.toLowerCase();
+    const digitsOnly = clean.replace(/\D/g, '');
+    const docById = new Map(this.sourceDocs.map((d) => [d.ingested.meta.id, d]));
+    const unitById = new Map(this.sourceDocs.flatMap((d) => d.ingested.units.map((u) => [u.id, u])));
+
+    const rectForDetection = (det: ManualBoxDetection, unit?: TextUnit): Rect | undefined => {
+      if (det.manualRect) return det.manualRect;
+      if (!unit) return undefined;
+      if (unit.kind === 'form') return unit.tokens[0]?.bbox;
+      return rectsForSpan(unit, det.start, det.end)[0];
+    };
+
+    const matchesDetText = (det: ManualBoxDetection): boolean => {
+      const dt = det.text.trim().toLowerCase();
+      if (dt === lower) return true;
+      if (digitsOnly.length >= 6 && dt.replace(/\D/g, '') === digitsOnly) return true;
+      return false;
+    };
+
+    // 1. Prefer an existing un-redacted (`status === 'rejected'`) detection on a page unit (then form unit)
+    const rejectedMatches = this.detections
+      .filter((d) => d.status === 'rejected' && docById.has(d.docId) && matchesDetText(d))
+      .sort((a, b) => {
+        const typeA = type && a.type === type ? 0 : 1;
+        const typeB = type && b.type === type ? 0 : 1;
+        if (typeA !== typeB) return typeA - typeB;
+        const kindA = unitById.get(a.unitId)?.kind === 'page' ? 0 : 1;
+        const kindB = unitById.get(b.unitId)?.kind === 'page' ? 0 : 1;
+        return kindA - kindB;
+      });
+
+    if (rejectedMatches.length > 0) {
+      const det = rejectedMatches[0];
+      const doc = docById.get(det.docId)!;
+      const unit = unitById.get(det.unitId);
+      return {
+        docId: det.docId,
+        docName: doc.ingested.meta.fileName,
+        pageIndex: unit?.page ?? 0,
+        detectionId: det.id,
+        rect: rectForDetection(det, unit),
+      };
+    }
+
+    // 2. Fall back to searching raw source document text (exact or spaced-digit match)
+    const exactRe = new RegExp(escapeRegExp(clean), 'i');
+    const spacedDigitRe =
+      digitsOnly.length >= 7 ? new RegExp(`(?<!\\d)${digitsOnly.split('').join('[\\s.-]*')}(?!\\d)`) : null;
+
+    for (const doc of this.sourceDocs) {
+      const orderedUnits = [
+        ...doc.ingested.units.filter((u) => u.kind === 'page'),
+        ...doc.ingested.units.filter((u) => u.kind === 'form'),
+      ];
+      for (const unit of orderedUnits) {
+        const m = exactRe.exec(unit.text) ?? (spacedDigitRe ? spacedDigitRe.exec(unit.text) : null);
+        if (!m) continue;
+        const start = m.index;
+        const end = start + m[0].length;
+        // Skip spans already covered by an accepted detection on this unit
+        const covered = this.detections.some(
+          (d) => d.unitId === unit.id && d.status !== 'rejected' && d.start <= start && d.end >= end,
+        );
+        if (covered) continue;
+        const rect =
+          unit.kind === 'form' ? unit.tokens[0]?.bbox : rectsForSpan(unit, start, end)[0];
+        return {
+          docId: doc.ingested.meta.id,
+          docName: doc.ingested.meta.fileName,
+          pageIndex: unit.page ?? 0,
+          rect,
+        };
+      }
+    }
+
+    return null;
+  }
+
+  jumpToWarningIssue(text: string, type?: PiiType): void {
+    const loc = this.locateIssueInDocs(text, type);
+    this.activeTab = 'review';
+    this.reviewSubView = 'viewer';
+    if (!loc) return;
+    this.selectedDocId = loc.docId;
+    this.selectedPage = loc.pageIndex;
+    this.selectedDetectionId = loc.detectionId ?? null;
+    this.highlightedIssue = {
+      docId: loc.docId,
+      pageIndex: loc.pageIndex,
+      rect: loc.rect,
+      detectionId: loc.detectionId,
+      text,
+      type,
+      seq: Date.now(),
+    };
+  }
+
+  rehideDetectionAndCoLocatedTwins(id: string): void {
+    const target = this.detections.find((d) => d.id === id);
+    if (!target) return;
+    const unitById = new Map(this.allUnits.map((u) => [u.id, u]));
+    const targetPage = unitById.get(target.unitId)?.page;
+    const targetNorm = target.text.trim().toLowerCase();
+
+    // Re-hide target + any co-located AcroForm/page twin on the same page with the exact same text
+    this.updateStatus(id, 'accepted', 'one');
+    for (const other of this.detections) {
+      if (other.id === id || other.status !== 'rejected' || other.docId !== target.docId) continue;
+      if (unitById.get(other.unitId)?.page !== targetPage) continue;
+      if (other.text.trim().toLowerCase() === targetNorm) {
+        this.updateStatus(other.id, 'accepted', 'one');
+      }
+    }
+    if (this.highlightedIssue?.detectionId === id || this.highlightedIssue?.text.trim().toLowerCase() === targetNorm) {
+      this.highlightedIssue = null;
+    }
+  }
+
   clearSession(): void {
     this.nerScanGeneration++;
     this.nerScanning = false;
@@ -899,6 +1039,7 @@ class LetaxSessionState {
     this.entities = [];
     this.extraNerMatchesByUnit = new Map();
     this.selectedDetectionId = null;
+    this.highlightedIssue = null;
     this.quickClientNames = '';
     this.quickAddresses = '';
     this.quickExtraWords = '';
